@@ -459,24 +459,31 @@ _IPV4_HOST_PATTERN = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
 
 def _aton_part(part: str) -> int | None:
     # inet_aton 的单段解析（十进制 / 0x 十六进制 / 0 前缀八进制）；空段、非法字符、越界一律 None。
+    # 与 web_config._parse_aton_part 及 Rust 侧 ipv4_from_aton 收敛为同一严格口径：只收 ASCII
+    # 数字，不接受符号/下划线/空白/非 ASCII 数字（Python int() 会放行后者，且 Unicode Nd 表随
+    # CPython 版本漂移，2026-12-12 取证 3.14=76 / 3.15=77）。
     if not part:
         return None
     low = part.lower()
     if low.startswith("0x"):
-        body, base = low[2:], 16
+        digits, base, allow = part[2:], 16, "0123456789abcdef"
     elif part[0] == "0" and len(part) > 1:
-        body, base = part[1:], 8
+        digits, base, allow = part[1:], 8, "01234567"
     else:
-        body, base = part, 10
-    try:
-        return int(body, base)
-    except ValueError:
+        digits, base, allow = part, 10, "0123456789"
+    if not digits or any(ch not in allow for ch in digits.lower()):
         return None
+    return int(digits, base)
 
 
 def _ipv4_from_aton(host: str) -> ipaddress.IPv4Address | None:
     # `2130706433` / `0177.0.0.1` / `127.1` / `0x7f.0.0.1` 这些写法 glibc 与 Windows 都会还原成
     # 127.0.0.1，而 ipaddress 只认点分十进制——不在此归一，它们就只是「一个看起来不像 IP 的主机名」。
+    # Rust 加速（可行性报告 P2）：扩展侧 ipv4_from_aton 与下方 Python 原体同为严格 ASCII 算术，
+    # 且与 web_config._ipv4_from_aton 共用同一判据（收敛为一份）；ipaddress 属性语义留在 Python。
+    if _dlr_core_mod is not None:
+        value = cast(int | None, _dlr_core_mod.ipv4_from_aton(host))
+        return None if value is None else ipaddress.IPv4Address(value)
     parts = host.split(".")
     if not 1 <= len(parts) <= 4:
         return None

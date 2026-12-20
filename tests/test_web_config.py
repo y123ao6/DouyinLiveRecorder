@@ -876,3 +876,60 @@ class TestRoomUrlCommaRejectedOnWrite:
         assert rooms[0]["url"] == "https://live.example.com/7?a=1"
         assert rooms[0]["name"] == "2"
         assert rooms[0]["enabled"] is True
+
+
+# P2 跨模块一致性（可行性报告验收项）：web_config 与 stream_select 的 inet_aton 归一必须给出
+# 同一结论（收敛为一份判据），扩展开/关两形态都要成立。扩展缺失时两种 flag 相同，仍可锁降级侧。
+_ATON_CONSISTENCY_HOSTS = [
+    "2130706433",
+    "0177.0.0.1",
+    "127.1",
+    "127.0.1",
+    "0x7f.0.0.1",
+    "0x7f000001",
+    "1.2.3",
+    "1.2.3.4",
+    "255.255.255.255",
+    "256.1.1.1",
+    "999.1.1.1",
+    "1.2.3.4.5",
+    "example.com",
+    "",
+    "0",
+    "0x",
+    "0x0x10",
+    "+1",
+    "-1",
+    "-0",
+    "1_0",
+    " 1",
+    "1 ",
+    "0o10",
+    "0b10",
+    "1a",
+    "１２",
+    "١٢",
+    "127.0.0.1",
+    "10.0.0.5",
+    "100.64.0.1",
+    "169.254.169.254",
+]
+
+
+def test_aton_normalization_matches_stream_select() -> None:
+    import main  # noqa: F401  先完整初始化 main，打破 stream_select<->main 的循环导入
+    from src import stream_select as ss
+    from src import web_config as wc
+
+    for flag in (None, wc._dlr_core_mod):
+        orig_ss, orig_wc = ss._dlr_core_mod, wc._dlr_core_mod
+        ss._dlr_core_mod = flag
+        wc._dlr_core_mod = flag
+        try:
+            for host in _ATON_CONSISTENCY_HOSTS:
+                ss_addr = ss._ipv4_from_aton(host)
+                wc_addr = wc._ipv4_from_aton(host)
+                assert ss_addr == wc_addr, f"两模块 aton 结论不一致: {host!r}: {ss_addr} vs {wc_addr}"
+        finally:
+            ss._dlr_core_mod = orig_ss
+            wc._dlr_core_mod = orig_wc

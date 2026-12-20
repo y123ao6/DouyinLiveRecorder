@@ -16,6 +16,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.platforms._tars import TarsInputStream  # noqa: E402
@@ -184,6 +186,30 @@ def test_encode_join_official_layout() -> None:
     assert r.get("icmdtype") == 1, r
     assert len(r.get("icmddata", b"")) == 23, r  # WSRegisterReq 载荷 23 字节
     print("[PASS] join 编码布局与官方语义回读: iCmdType=1, iCmdData=23 字节")
+
+
+def test_rust_extension_decode_parity_when_available() -> None:
+    # P1 差分扩展点（扩展缺失时跳过；完整语料见 tests/test_differential_rust_core.py）：
+    # 官方编码帧在扩展开/关两形态下必须 emit 出完全一致的语义。
+    from src.platforms import huya
+    from src.platforms.huya import HuyaDanmaku
+
+    if huya._dlr_core_mod is None:
+        pytest.skip("Rust 扩展未编译(降级形态,差分跳过)")
+
+    for frame in (OFFICIAL_CHAT_PUSH, OFFICIAL_CHAT_PUSH_WITH_LIST):
+        results = []
+        for flag in (None, huya._dlr_core_mod):
+            emitted: list = []
+            orig = huya._dlr_core_mod
+            huya._dlr_core_mod = flag
+            try:
+                inst = HuyaDanmaku(on_message=emitted.append, on_close=lambda m: None, on_ready=lambda: None)
+                inst.decode_message(frame)
+            finally:
+                huya._dlr_core_mod = orig
+            results.append([(m.type.value, m.user_name, m.message, m.color) for m in emitted])
+        assert results[0] == results[1], f"双实现分歧: {frame.hex()}"
 
 
 if __name__ == "__main__":

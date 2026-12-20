@@ -228,3 +228,38 @@ def test_huya_decoder_swallows_malformed_frames(frame: bytes, monkeypatch: pytes
     client.decode_message(frame)
     assert time.monotonic() - started < 2.0, "畸形帧解码未在 2s 内失败"
     assert emitted == []
+
+
+# P1 差分扩展点（扩展缺失时跳过；完整语料见 tests/test_differential_rust_core.py）：
+# 扩展开/关两形态对畸形帧都只丢包、对好帧解出同样结果（不比较异常类型：原体残留
+# IndexError/struct.error 属已登记遗留，扩展侧统一 ValueError，平台侧都吸收）。
+def test_rust_extension_decode_parity_when_available() -> None:
+    from src.platforms import huya
+
+    if huya._dlr_core_mod is None:
+        pytest.skip("Rust 扩展未编译(降级形态,差分跳过)")
+    frames = [
+        b"",
+        b"\x00",
+        b"\x16",
+        b"\xff" * 40,
+        _string4_frame(2**31 - 1),
+        _string4_frame(-1),
+        _simple_list_frame(10**7),
+        bytes([9]) + _int_field(10**7),
+        b"\x16\x05hi",
+        _valid_frame(),
+    ]
+    for frame in frames:
+        results = []
+        for flag in (None, huya._dlr_core_mod):
+            emitted: list = []
+            orig = huya._dlr_core_mod
+            huya._dlr_core_mod = flag
+            try:
+                client = HuyaDanmaku(on_message=emitted.append, on_close=lambda r: None, on_ready=lambda: None)
+                client.decode_message(frame)
+            finally:
+                huya._dlr_core_mod = orig
+            results.append(emitted)
+        assert results[0] == results[1], f"双实现分歧: {frame.hex()}"

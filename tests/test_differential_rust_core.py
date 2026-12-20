@@ -7,6 +7,9 @@
 # 语义基准 = 各函数 Python 原体 + 本文件语料;语料含既有回归用例的输入形态、urlsplit
 # 3.14 实测角例(2026-11-29 取证:IPvFuture/IPv4 入括号/zone/端口/NFKC)、clean_name 的
 # Unicode 重语义样本(ZWJ/旗帜/皮肤色调/保留名/60 码点边界)。
+import itertools
+import struct
+import types
 from typing import Any
 
 import pytest
@@ -470,3 +473,513 @@ def test_differential_two_level_suffix_table_parity() -> None:
     for suffix in ss._TWO_LEVEL_PUBLIC_SUFFIXES:
         host = f"a.b.{suffix}"
         assert _dlr_core.registrable_domain(host) == f"b.{suffix}"
+
+
+# ---- P1: 虎牙 Tars 高层解码差分(_dlr_core.decode_hy_push) ----
+# 语义基准 = src/platforms/huya.py::decode_message 的 Python 原体路径(_dlr_core_mod 置 None)。
+# 双侧都经生产 HuyaDanmaku.decode_message 驱动(不在测试里重写解码规则),比较 emit 的语义元组;
+# 畸形帧另断言扩展侧直接调用抛 ValueError(Python 原体残留的 IndexError/struct.error 属已登记遗留,
+# 平台侧 except Exception 对两者一视同仁)。语料覆盖官方编码帧、tag>=15 扩展 tag、嵌套
+# LIST/MAP/STRUCT/SIMPLE_LIST、未知 uri/非推送帧、截断前缀、负长度/越界/未知 type。
+
+
+def _tars_int_field(value: int, tag: int) -> bytes:
+    # 用生产编码器造字段字节,不在测试里手写 Tars 长度/头编码(避免把解码器的假设复制进语料)
+    from src.platforms._tars import TarsOutputStream
+
+    out = TarsOutputStream()
+    out.write_int(value, tag)
+    return out.to_bytes()
+
+
+def _tars_string_field(value: str, tag: int) -> bytes:
+    # 生产编码器自动选 STRING1/STRING4(>255 字节走 STRING4),语料借此覆盖两种长度域
+    from src.platforms._tars import TarsOutputStream
+
+    out = TarsOutputStream()
+    out.write_string(value, tag)
+    return out.to_bytes()
+
+
+def _tars_bytes_field(value: bytes, tag: int) -> bytes:
+    # write_bytes 落 SIMPLE_LIST(元素类型头 + 自描述整数长度),覆盖官方字节数组形态
+    from src.platforms._tars import TarsOutputStream
+
+    out = TarsOutputStream()
+    out.write_bytes(value, tag)
+    return out.to_bytes()
+
+
+def _tars_struct(tag: int, body: bytes) -> bytes:
+    # STRUCT_BEGIN 头 = (tag<<4)|10,STRUCT_END = 11(见 src/platforms/_tars.py 常量)
+    return bytes([(tag << 4) | 10]) + body + bytes([11])
+
+
+def _hy_chat_msg(
+    nick: str,
+    content: str,
+    font_color: int,
+    *,
+    bullet_extra: bytes = b"",
+    nick_raw: bytes | None = None,
+    content_raw: bytes | None = None,
+) -> bytes:
+    # HYMessage 平铺字段:tag0 userInfo 结构体(nick 在 tag2) + tag3 内容 + tag6 bulletFormat(颜色 tag0)
+    # nick_raw/content_raw 允许注入非法 UTF-8 字节,用来差分 bytes.decode(errors="ignore") 语义
+    nick_field = (
+        bytes([(2 << 4) | 6, len(nick_raw)]) + nick_raw if nick_raw is not None else _tars_string_field(nick, 2)
+    )
+    content_field = (
+        bytes([(3 << 4) | 6, len(content_raw)]) + content_raw
+        if content_raw is not None
+        else _tars_string_field(content, 3)
+    )
+    sender = _tars_struct(0, nick_field)
+    bullet = _tars_struct(6, _tars_int_field(font_color, 0) + bullet_extra)
+    return sender + content_field + bullet
+
+
+def _hy_push_message(uri: int, msg: bytes) -> bytes:
+    # HYPushMessage:tag1 uri + tag2 msg(字节串);uri=1400 弹幕 / 8006 在线人数
+    return _tars_int_field(uri, 1) + _tars_bytes_field(msg, 2)
+
+
+def _hy_ws_cmd(cmd_type: int, push_data: bytes) -> bytes:
+    # 外层 WSCmd:tag0 cmdType + tag1 推送载荷;decode_message 只处理 cmdType==7
+    return _tars_int_field(cmd_type, 0) + _tars_bytes_field(push_data, 1)
+
+
+def _hy_chat_frame(nick: str, content: str, font_color: int, **kwargs: Any) -> bytes:
+    # 三层完整帧:WSCmd(cmdType=7) -> HYPushMessage(uri=1400) -> HYMessage
+    return _hy_ws_cmd(7, _hy_push_message(1400, _hy_chat_msg(nick, content, font_color, **kwargs)))
+
+
+# 官方编码的弹幕推送(与 tests/test_huya_tars_simple_list.py 同一帧,含 LIST 的变体同源):
+# 该帧的长度域是官方 tars_dart 的「自描述整数域」布局,独立于本仓编码器,防「两边一起错」
+_OFFICIAL_CHAT_PUSH = bytes.fromhex(
+    "00071d00002d0c1105782d0000250a013039260ce6b58be8af95e794a8e688b70b3609e4bda0e5a5bde591806a0200ffffff0b"
+)
+_OFFICIAL_CHAT_PUSH_WITH_LIST = bytes.fromhex(
+    "00071d0000320c1105782d00002a0a013039260ce6b58be8af95e794a8e688b70b3609e4bda0e5a5bde591806a020000ff0069000100010b"
+)
+
+# 嵌套容器/扩展 tag 语料:bulletFormat 内追加(按 tag 升序)MAP(4) / LIST(5) / 嵌套 STRUCT(7) /
+# SIMPLE_LIST(8) / 扩展 tag(16, tag==15 由下一字节替换)。解析器读完 fontColor 后由
+# finish_struct 逐字段跳过它们,用于证明 _skip/_goto 的递归与 tag>=15 语义两侧一致。
+_HY_NESTED_EXTRA = (
+    bytes([(4 << 4) | 8])
+    + _tars_int_field(1, 0)
+    + _tars_int_field(7, 0)
+    + _tars_string_field("v", 1)
+    + bytes([(5 << 4) | 9])
+    + _tars_int_field(2, 0)
+    + bytes([0x00, 0x01, 0x00, 0x02])
+    + _tars_struct(7, bytes([0x00, 0x09]))
+    + _tars_bytes_field(b"xyz", 8)
+    + bytes([0xF6, 16, 3])
+    + b"abc"
+)
+
+# 有效帧语料:覆盖官方帧、颜色边界(0/负/超 0xFFFFFF 的格式化)、空字段、非法 UTF-8、
+# 嵌套容器与扩展 tag、在线人数、未知 uri、非推送 cmdType、空帧/单字节(缺省读返回 0)
+_HY_VALID_FRAMES: list[tuple[str, bytes]] = [
+    ("official-chat", _OFFICIAL_CHAT_PUSH),
+    ("official-chat-with-list", _OFFICIAL_CHAT_PUSH_WITH_LIST),
+    ("chat-basic", _hy_chat_frame("主播", "弹幕内容", 0xFFFFFF)),
+    ("chat-zero-color", _hy_chat_frame("a", "b", 0)),
+    ("chat-negative-color", _hy_chat_frame("a", "b", -1)),
+    ("chat-overflow-color", _hy_chat_frame("a", "b", 0x1234567)),
+    ("chat-empty-fields", _hy_chat_frame("", "", 0)),
+    ("chat-invalid-utf8", _hy_chat_frame("", "", 0, nick_raw=b"\xff\xfeabc", content_raw=b"ab\xe4\xb8")),
+    ("chat-nested-containers-ext-tag", _hy_chat_frame("嵌套", "容器", 0x00FF00, bullet_extra=_HY_NESTED_EXTRA)),
+    ("online", _hy_ws_cmd(7, _hy_push_message(8006, _tars_int_field(12345, 0)))),
+    ("online-empty-msg", _hy_ws_cmd(7, _hy_push_message(8006, b""))),
+    ("unknown-uri", _hy_ws_cmd(7, _hy_push_message(999, b""))),
+    ("non-push-cmd", _hy_ws_cmd(1, b"")),
+    ("zero-cmd", _hy_ws_cmd(0, b"")),
+    ("empty-frame", b""),
+    ("one-byte", b"\x00"),
+]
+
+# 畸形帧:扩展侧直接调用必须抛 ValueError(不能挂死、不能越界、不能静默成功)。
+# 每项对应 CR-03 已记录的真实故障形态:负长度死循环、截断帧 struct.error/IndexError、
+# 伪造超大容器 size 空转、未知 type;扩展侧统一收口为 ValueError,平台侧仍只丢包。
+_HY_MALFORMED_FRAMES: list[tuple[str, bytes]] = [
+    # tag0 STRING1 截断:Python 原体走 _skip 时抛 IndexError,扩展侧 ValueError
+    ("tag0-string1-truncated", b"\x06"),
+    # 未知 type 14:Python ValueError("Unknown tars type"),扩展侧同语义
+    ("tag0-unknown-type", b"\x0e"),
+    # tag1 STRING4 负长度:Python _need 拒成 ValueError
+    ("tag1-string4-negative", b"\x00\x07" + bytes([(1 << 4) | 7]) + struct.pack(">i", -1) + b"abc"),
+    # tag1 STRING4 超大长度:不得按它分配/空转
+    ("tag1-string4-huge", b"\x00\x07" + bytes([(1 << 4) | 7]) + struct.pack(">i", 2**31 - 1) + b"abc"),
+    # tag1 STRING1 声明 5 字节实到 2 字节:越界拒成 ValueError
+    ("tag1-string1-truncated", b"\x00\x07" + bytes([(1 << 4) | 6, 5]) + b"hi"),
+    # bulletFormat 内 LIST 伪造 size=1e7:必须立刻拒绝而不是按伪造 size 空转
+    (
+        "bullet-list-huge-size",
+        _hy_chat_frame("a", "b", 0, bullet_extra=bytes([(4 << 4) | 9]) + _tars_int_field(10**7, 0)),
+    ),
+    # bulletFormat 内未知 type:跳过路径的 Unknown tars type 出口
+    (
+        "bullet-unknown-type",
+        _hy_chat_frame("a", "b", 0, bullet_extra=bytes([(4 << 4) | 14])),
+    ),
+    # bulletFormat 内 tag==15 扩展 tag 字节缺失:Python 原体 IndexError,扩展侧 ValueError
+    (
+        "bullet-ext-tag-truncated",
+        _hy_ws_cmd(
+            7,
+            _hy_push_message(
+                1400,
+                _tars_struct(0, _tars_string_field("a", 2))
+                + _tars_string_field("b", 3)
+                + bytes([(6 << 4) | 10])
+                + _tars_int_field(0, 0)
+                + bytes([0xF0]),
+            ),
+        ),
+    ),
+]
+
+
+def _decode_hy_mode(mod_flag: Any, frame: bytes) -> list[tuple[Any, ...]]:
+    # 经生产 HuyaDanmaku.decode_message 驱动(异常由平台侧吞掉并记 debug,与线上一致),
+    # 用 monkeypatch 语义的临时置旗切换双实现,返回可比较的语义元组列表
+    from src.platforms import huya
+
+    emitted: list[tuple[Any, ...]] = []
+
+    def _collect(msg: Any) -> None:
+        emitted.append((msg.type.value, msg.user_name, msg.message, msg.data, msg.color))
+
+    orig = huya._dlr_core_mod
+    huya._dlr_core_mod = mod_flag
+    try:
+        client = huya.HuyaDanmaku(on_message=_collect, on_close=lambda reason: None, on_ready=None)
+        client.decode_message(frame)
+    finally:
+        huya._dlr_core_mod = orig
+    return emitted
+
+
+@pytest.mark.parametrize(("name", "frame"), _HY_VALID_FRAMES, ids=[n for n, _ in _HY_VALID_FRAMES])
+def test_differential_huya_tars_decode(name: str, frame: bytes) -> None:
+    assert _decode_hy_mode(None, frame) == _decode_hy_mode(_dlr_core_module, frame), f"虎牙帧解码分歧: {name}"
+
+
+# 正向语义钉定:防止两侧同时退化成「都不 emit」的假绿
+@pytest.mark.parametrize(
+    ("frame", "expected"),
+    [
+        (
+            _OFFICIAL_CHAT_PUSH,
+            [("chat", "测试用户", "你好呀", None, "#FFFFFF")],
+        ),
+        (
+            _OFFICIAL_CHAT_PUSH_WITH_LIST,
+            [("chat", "测试用户", "你好呀", None, "#00FF00")],
+        ),
+        (
+            _hy_ws_cmd(7, _hy_push_message(8006, _tars_int_field(42, 0))),
+            [("online", "", "", 42, "#FFFFFF")],
+        ),
+    ],
+)
+def test_huya_rust_decode_semantics_pinned(frame: bytes, expected: list[tuple[Any, ...]]) -> None:
+    assert _decode_hy_mode(_dlr_core_module, frame) == expected
+
+
+# 截断前缀:任意前缀在双实现下 emit 结果一致且不抛异常(平台侧吞异常语义)
+@pytest.mark.parametrize(("name", "frame"), _HY_VALID_FRAMES, ids=[n for n, _ in _HY_VALID_FRAMES])
+def test_differential_huya_tars_truncated_prefixes(name: str, frame: bytes) -> None:
+    for cut in range(len(frame) + 1):
+        prefix = frame[:cut]
+        assert _decode_hy_mode(None, prefix) == _decode_hy_mode(_dlr_core_module, prefix), (
+            f"截断前缀分歧: {name} cut={cut}"
+        )
+
+
+@pytest.mark.parametrize(("name", "frame"), _HY_MALFORMED_FRAMES, ids=[n for n, _ in _HY_MALFORMED_FRAMES])
+def test_huya_rust_malformed_frames_raise_value_error(name: str, frame: bytes) -> None:
+    with pytest.raises(ValueError):
+        _dlr_core_module.decode_hy_push(frame)
+    # 平台侧契约(C5):扩展侧 ValueError 被 decode_message 吸收,不冲出弹幕线程
+    assert _decode_hy_mode(_dlr_core_module, frame) == []
+
+
+# ---- P2: SSRF IP 字面量纯算术子集差分(_dlr_core.ipv4_from_aton) ----
+# 语义基准 = stream_select._ipv4_from_aton / web_config._ipv4_from_aton 的 Python 原体路径。
+# 两份原体已收敛为同一严格 ASCII 口径(可行性报告 P2),这里同时锁:
+# ① 扩展 vs 两侧 Python 原体 ② 两模块互相对齐 ③ 直接调扩展导出。
+
+# 单段语料分类:空/十进制/前导零八进制/0x 十六进制/越界边界/空前缀/双前缀/符号/下划线/
+# 空白/非 ASCII 数字/非法字符。后六类锁「收敛后的严格口径」(与 Rust 逐输入一致,不再走
+# Python int() 的宽容语义),前几类覆盖 inet_aton 的正常 8/10/16 进制与越界拒绝。
+_ATON_PART_CORPUS = [
+    # 空段与 0/十进制/边界
+    "",
+    "0",
+    "1",
+    "7",
+    "8",
+    "9",
+    "10",
+    # 前导零八进制形态(0177=127,08/0178 非法)
+    "00",
+    "01",
+    "07",
+    "010",
+    "0777",
+    "08",
+    # 十进制越界与 2^32 边界
+    "255",
+    "256",
+    "999",
+    "1000",
+    "65535",
+    "65536",
+    "16777215",
+    "16777216",
+    "2130706433",
+    "4294967295",
+    "4294967296",
+    # 0x 十六进制形态(大小写、越界、空前缀、双前缀)
+    "0x0",
+    "0x1",
+    "0x7f",
+    "0xff",
+    "0x100",
+    "0X10",
+    "0x7f000001",
+    "0xffffffff",
+    "0x100000000",
+    "0x",
+    "0X",
+    "0x0x1",
+    "0x_1",
+    # 严格口径拒绝项:符号/下划线/空白/0o/0b/字母/非 ASCII 数字
+    "+1",
+    "-1",
+    "-0",
+    "1_0",
+    "1__0",
+    " 1",
+    "1 ",
+    "\t1",
+    "0o10",
+    "0b10",
+    "1a",
+    "g",
+    "１２",
+    "١٢",
+    "１",
+]
+
+# 完整主机语料:单段全集 + 2/3/4 段笛卡尔积(覆盖「非末段须 <=255、末段独占剩余字节」的
+# 各段组合)+ 段数越界(5 段)+ 真实 SSRF 缩写形态 + 公网/内网标准点分形态
+_ATON_HOST_CORPUS = [
+    *_ATON_PART_CORPUS,
+    *(".".join(parts) for parts in itertools.product(["1", "0", "255", "256", "0x7f", "0177", "-1"], repeat=2)),
+    *(".".join(parts) for parts in itertools.product(["1", "2", "255", "256"], repeat=3)),
+    *(".".join(parts) for parts in itertools.product(["1", "2", "3", "4"], repeat=4)),
+    "1.2.3.4.5",
+    "127.1",
+    "127.0.1",
+    "0177.0.0.1",
+    "0x7f.0.0.1",
+    "0x7f000001",
+    "2130706433",
+    "example.com",
+    "1.2.3.4 ",
+    " 1.2.3.4",
+    "127.0.0.1",
+    "10.0.0.5",
+    "100.64.0.1",
+    "169.254.169.254",
+]
+
+
+def _norm_aton(value: Any) -> Any:
+    # IPv4Address 与扩展返回的 u32 归一到同一种可比较形态(int);None 保留 None
+    return None if value is None else int(value)
+
+
+@pytest.mark.parametrize("host", _ATON_HOST_CORPUS)
+def test_differential_ipv4_from_aton(host: str) -> None:
+    # 五路等式:stream_select 扩展开/关、web_config 扩展开/关、直接调扩展导出必须全部一致
+    import main  # noqa: F401  先完整初始化 main，打破 stream_select<->main 的循环导入
+    from src import stream_select as ss
+    from src import web_config as wc
+
+    ss_py = _norm_aton(_call_py(ss, "_ipv4_from_aton", host))
+    ss_rust = _norm_aton(_call_rust(ss, "_ipv4_from_aton", host))
+    wc_py = _norm_aton(_call_py(wc, "_ipv4_from_aton", host))
+    wc_rust = _norm_aton(_call_rust(wc, "_ipv4_from_aton", host))
+    direct = _dlr_core_module.ipv4_from_aton(host)
+    assert ss_py == ss_rust == wc_py == wc_rust == direct, f"aton 分歧: {host!r}"
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["2130706433", "0177.0.0.1", "127.1", "0x7f.0.0.1", "1.2.3", "1.2.3.4", "example.com", "999.1.1.1", "-1"],
+)
+def test_differential_ip_literal_end_to_end(host: str) -> None:
+    # 端到端:两模块的字面量入口(web_config._parse_ip_literal / stream_select._literal_address)
+    # 在扩展开/关两形态下结论一致
+    import main  # noqa: F401  先完整初始化 main，打破 stream_select<->main 的循环导入
+    from src import stream_select as ss
+    from src import web_config as wc
+
+    def _capture(flag: Any) -> tuple[Any, Any]:
+        orig_ss, orig_wc = ss._dlr_core_mod, wc._dlr_core_mod
+        ss._dlr_core_mod = flag
+        wc._dlr_core_mod = flag
+        try:
+            return (wc._parse_ip_literal(host), ss._literal_address(host))
+        finally:
+            ss._dlr_core_mod = orig_ss
+            wc._dlr_core_mod = orig_wc
+
+    assert _capture(None) == _capture(_dlr_core_module)
+
+
+# ---- P3: X-Bogus 字节运算差分(_dlr_core.rc4_encrypt / xbogus_base64) ----
+# 语义基准 = src/platforms/_xbogus.py::_rc4_encrypt / _encode_base64 的 Python 原体路径。
+# 随机源用模块命名空间替身钉定(不触碰 stdlib random 模块本体,遵循测试卫生 R1)。
+
+# key 边界:0/1/127/254(生产 random2 上界)/255/256(取低 8 位回绕)/-1(负数 mod 256)
+_RC4_KEYS = [0, 1, 127, 254, 255, 256, -1]
+# data 边界:空/单字节/经典明文/全 256 字节值/跨块长度 33/64
+_RC4_DATA_CORPUS = [b"", b"\x00", b"Plaintext", bytes(range(256)), b"\xff" * 33, bytes(range(64))]
+
+
+@pytest.mark.parametrize("key", _RC4_KEYS)
+@pytest.mark.parametrize("data", _RC4_DATA_CORPUS)
+def test_differential_rc4_encrypt(key: int, data: bytes) -> None:
+    # _rc4_encrypt 是原地修改 bytearray:双实现各自在副本上跑,比最终字节串
+    from src.platforms import _xbogus as xb
+
+    def _run(flag: Any) -> bytes:
+        orig = xb._dlr_core_mod
+        xb._dlr_core_mod = flag
+        try:
+            buf = bytearray(data)
+            xb._rc4_encrypt(key, buf)
+            return bytes(buf)
+        finally:
+            xb._dlr_core_mod = orig
+
+    assert _run(None) == _run(_dlr_core_module)
+
+
+# base64 语料:空输入与余 0/1/2 字节(尾部 '=' 规则的历史 IndexError 面)+ 非 ASCII 字节
+_BASE64_CORPUS = [
+    b"",
+    b"\x00",
+    b"a",
+    b"ab",
+    b"abc",
+    b"abcd",
+    b"abcde",
+    b"\xff",
+    b"\xff\xff",
+    b"\xff\xff\xff",
+    bytes(range(16)),
+    "中文".encode(),
+    b"\x80\x81\x82\x83\x84",
+]
+
+
+@pytest.mark.parametrize("data", _BASE64_CORPUS)
+def test_differential_xbogus_base64(data: bytes) -> None:
+    # 同时断言直接调扩展导出与经派发头的 Rust 结果一致(防派发头传错参)
+    from src.platforms import _xbogus as xb
+
+    orig = xb._dlr_core_mod
+    try:
+        xb._dlr_core_mod = None
+        py_out = xb._encode_base64(data)
+        xb._dlr_core_mod = _dlr_core_module
+        rust_out = xb._encode_base64(data)
+    finally:
+        xb._dlr_core_mod = orig
+    assert py_out == rust_out
+    assert _dlr_core_module.xbogus_base64(data) == py_out
+
+
+def _rand_cycle(values: list[int]) -> types.SimpleNamespace:
+    # 循环取值替身:每次调用顺序固定,保证扩展开/关两形态消费同一串随机数
+    state = {"i": 0}
+
+    def _randint(a: int, b: int) -> int:
+        value = values[state["i"] % len(values)]
+        state["i"] += 1
+        return value
+
+    return types.SimpleNamespace(randint=_randint)
+
+
+# ms_stub 语料:合法 32 位 hex(全 0/全 f/混合大小写/重复串)+ 长度不足/非 hex/空串(应抛 ValueError)
+_XBOGUS_STUB_CORPUS = [
+    "0" * 32,
+    "f" * 32,
+    "0123456789abcdef0123456789abcdef",
+    "DEADBEEF" * 4,
+    "a" * 31,
+    "zz" * 16,
+    "",
+]
+
+
+@pytest.mark.parametrize("ms_stub", _XBOGUS_STUB_CORPUS)
+def test_differential_generate_xbogus(ms_stub: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 双实现结果按「(状态, 值)」比较:合法输入比签名字符串,非法输入比异常类型与消息
+    from src.platforms import _xbogus as xb
+
+    orig_mod = xb._dlr_core_mod
+
+    def _run(flag: Any) -> tuple[str, Any]:
+        xb._dlr_core_mod = flag
+        monkeypatch.setattr(xb, "random", _rand_cycle([0, 1, 255, 254, 123, 45]))
+        try:
+            return ("ok", xb.generate_xbogus(ms_stub, 1))
+        except Exception as exc:  # noqa: BLE001 —— 差分要同时比对异常类型与消息
+            return (type(exc).__name__, str(exc))
+
+    try:
+        py_res = _run(None)
+        rust_res = _run(_dlr_core_module)
+    finally:
+        xb._dlr_core_mod = orig_mod
+    assert py_res == rust_res, f"generate_xbogus 分歧: {ms_stub!r}"
+
+
+# 签名入口语料:真实房间/用户号 + 非 ASCII(UTF-8 多字节)+ 空串 + 含逗号/等号/问号的参数串
+_DANMAKU_SIG_CORPUS = [
+    ("7383573503129258802", "7383588170770138661"),
+    ("1", "2"),
+    ("房间号", "用户😀"),
+    ("", ""),
+    ("room,with=separators", "user&id?x"),
+]
+
+
+@pytest.mark.parametrize(("room_id", "unique_id"), _DANMAKU_SIG_CORPUS)
+def test_differential_danmaku_signature(room_id: str, unique_id: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    # danmaku_signature 串起「参数拼接 -> md5 -> generate_xbogus」全链路;随机源同样钉定
+    from src.platforms import _xbogus as xb
+
+    orig_mod = xb._dlr_core_mod
+
+    def _run(flag: Any) -> str:
+        xb._dlr_core_mod = flag
+        monkeypatch.setattr(xb, "random", _rand_cycle([7, 200, 0, 254]))
+        return xb.danmaku_signature(room_id, unique_id)
+
+    try:
+        py_res = _run(None)
+        rust_res = _run(_dlr_core_module)
+    finally:
+        xb._dlr_core_mod = orig_mod
+    assert py_res == rust_res

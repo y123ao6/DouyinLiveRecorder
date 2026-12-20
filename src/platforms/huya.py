@@ -9,13 +9,25 @@
 from __future__ import annotations
 
 import base64
-from typing import Any, Union
+from typing import Any, Union, cast
 
 import i18n
 from src.base import DanmakuBase, DanmakuMessage, DanmakuMessageType, spawn_danmaku_task
 from src.logger import logger
 from src.platforms._tars import TarsInputStream, TarsOutputStream
 from src.ws_client import WsClient
+
+# ---- Rust 加速层（可选降级） ----
+# 与 main.py / stream_select.py 同一契约：扩展缺失时 _dlr_core_mod 置 None，decode_message
+# 回退纯 Python TarsInputStream 原体（保留为降级实现与差分基准）；差分测试经 monkeypatch
+# 本标志切换双实现。扩展侧只暴露一次性高层解码 decode_hy_push，不暴露游标类（可行性报告 P1）。
+_dlr_core_mod: Any = None
+try:
+    from src import _dlr_core as _dlr_core_impl
+
+    _dlr_core_mod = _dlr_core_impl
+except ImportError:
+    pass  # pragma: no cover —— 扩展缺失属降级形态
 
 SERVER_URL = "wss://cdnws.api.huya.com"
 
@@ -104,6 +116,33 @@ class HuyaDanmaku(DanmakuBase):
         if isinstance(data, str):
             return
         try:
+            # Rust 加速：扩展侧一次性返回语义结构（不暴露游标类），畸形帧抛 ValueError 由下方
+            # except Exception 吸收；缺失时走下方纯 Python 原体（降级路径与差分基准）
+            if _dlr_core_mod is not None:
+                event = cast("tuple[str, str, str, int] | None", _dlr_core_mod.decode_hy_push(data))
+                if event is None:
+                    return
+                kind, nick, content, value = event
+                if kind == "chat":
+                    self._emit(
+                        DanmakuMessage(
+                            type=DanmakuMessageType.CHAT,
+                            user_name=nick,
+                            message=content,
+                            color="#FFFFFF" if value <= 0 else f"#{value:06X}",
+                        )
+                    )
+                else:
+                    self._emit(
+                        DanmakuMessage(
+                            type=DanmakuMessageType.ONLINE,
+                            user_name="",
+                            message="",
+                            data=value,
+                            color="#FFFFFF",
+                        )
+                    )
+                return
             stream = TarsInputStream(data)
             cmd_type = stream.read_int(0)
             if cmd_type != 7:

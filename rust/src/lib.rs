@@ -2,6 +2,7 @@
 // 每个函数的行为契约见 docs/rust-acceleration/spec-phase1-url-matching.md §4,漂移由
 // tests/test_differential_rust_core.py 差分锁死。扩展内禁止 I/O / 日志 / 全局状态(§3.3)。
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
 use regex::Regex;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -758,6 +759,575 @@ fn lower_hostname(url: &str) -> PyResult<String> {
         .to_ascii_lowercase())
 }
 
+// ---------------- Tars 高层解码(虎牙弹幕推送) ----------------
+// 语义基准 = src/platforms/_tars.py 的 TarsInputStream + src/platforms/huya.py 的
+// decode_message/_decode_push_message/_decode_chat 三层组合,差分锁见
+// tests/test_differential_rust_core.py。**只暴露一次性高层解码**,不暴露游标对象:
+// 跨 FFI 维护状态机的复杂度高于收益(可行性报告 P1 C3)。扩展侧所有畸形帧统一抛
+// ValueError,把 Python 原体里 IndexError/struct.error 的残留出口一并收口为可捕获异常;
+// 递归深度上限防嵌套帧栈溢出(Python 原体由解释器 RecursionError 兜底,两侧均为错误出口)。
+
+// 对齐 src/platforms/_tars.py 顶部的 Tars 类型编号常量
+const TARS_INT1: u8 = 0;
+const TARS_INT2: u8 = 1;
+const TARS_INT4: u8 = 2;
+const TARS_INT8: u8 = 3;
+const TARS_FLOAT: u8 = 4;
+const TARS_DOUBLE: u8 = 5;
+const TARS_STRING1: u8 = 6;
+const TARS_STRING4: u8 = 7;
+const TARS_MAP: u8 = 8;
+const TARS_LIST: u8 = 9;
+const TARS_STRUCT_BEGIN: u8 = 10;
+const TARS_STRUCT_END: u8 = 11;
+const TARS_ZERO_TAG: u8 = 12;
+const TARS_SIMPLE_LIST: u8 = 13;
+
+// 合法弹幕帧嵌套不超过数层;256 只用于把恶意深嵌套挡成 ValueError,避免 Rust 栈溢出 abort
+const TARS_MAX_DEPTH: usize = 256;
+
+struct TarsReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+    depth: usize,
+}
+
+impl<'a> TarsReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0, depth: 0 }
+    }
+
+    // 对齐 Python _need:负长度/越界一律拒成 ValueError。用 i128 累加防 i64::MAX 溢出 panic
+    fn need(&self, n: i64) -> Result<usize, String> {
+        let end = self.pos as i128 + n as i128;
+        if n < 0 || end > self.data.len() as i128 {
+            return Err(format!(
+                "bad tars length: pos={} len={} total={}",
+                self.pos, n, self.data.len()
+            ));
+        }
+        Ok(n as usize)
+    }
+
+    fn advance(&mut self, n: i64) -> Result<(), String> {
+        self.pos += self.need(n)?;
+        Ok(())
+    }
+
+    // 对齐 _peek_field:不动游标;EOF 返回 None;tag==15 且后一字节存在时取后一字节为 tag
+    fn peek_field(&self) -> Option<(u8, u8)> {
+        if self.pos >= self.data.len() {
+            return None;
+        }
+        let b = self.data[self.pos];
+        let typ = b & 0x0F;
+        let tag = (b & 0xF0) >> 4;
+        if tag == 15 && self.pos + 1 < self.data.len() {
+            return Some((typ, self.data[self.pos + 1]));
+        }
+        Some((typ, tag))
+    }
+
+    // 对齐 _take_head:消费头字节;tag==15 再吃一字节作为扩展 tag(缺失即错误)
+    fn take_head(&mut self) -> Result<(u8, u8), String> {
+        if self.pos >= self.data.len() {
+            return Err(format!("bad tars head: pos={} total={}", self.pos, self.data.len()));
+        }
+        let b = self.data[self.pos];
+        self.pos += 1;
+        let typ = b & 0x0F;
+        let tag = (b & 0xF0) >> 4;
+        if tag == 15 {
+            if self.pos >= self.data.len() {
+                return Err(format!("bad tars head: pos={} total={}", self.pos, self.data.len()));
+            }
+            let ext = self.data[self.pos];
+            self.pos += 1;
+            return Ok((typ, ext));
+        }
+        Ok((typ, tag))
+    }
+
+    fn assert_progress(&self, before: usize) -> Result<(), String> {
+        if self.pos <= before {
+            return Err(format!(
+                "tars parse stuck: pos={} (no progress from {})",
+                self.pos, before
+            ));
+        }
+        Ok(())
+    }
+
+    fn read_be_i32(&self, at: usize) -> i32 {
+        i32::from_be_bytes([
+            self.data[at],
+            self.data[at + 1],
+            self.data[at + 2],
+            self.data[at + 3],
+        ])
+    }
+
+    fn skip(&mut self, typ: u8) -> Result<(), String> {
+        if self.depth >= TARS_MAX_DEPTH {
+            return Err("tars nesting too deep".to_string());
+        }
+        self.depth += 1;
+        let result = self.skip_inner(typ);
+        self.depth -= 1;
+        result
+    }
+
+    fn skip_inner(&mut self, typ: u8) -> Result<(), String> {
+        match typ {
+            TARS_INT1 => self.advance(1)?,
+            TARS_INT2 => self.advance(2)?,
+            TARS_INT4 | TARS_FLOAT => self.advance(4)?,
+            TARS_INT8 | TARS_DOUBLE => self.advance(8)?,
+            TARS_STRING1 => {
+                if self.pos >= self.data.len() {
+                    return Err(format!("bad tars length: pos={} total={}", self.pos, self.data.len()));
+                }
+                let n = self.data[self.pos] as i64;
+                self.advance(1 + n)?;
+            }
+            TARS_STRING4 => {
+                self.need(4)?;
+                let n = self.read_be_i32(self.pos) as i64;
+                // 与 Python 原体一致:advance(4 + n) 判的是总步长而非字段长度——
+                // n 为 -1..-3 时只前进 3..1 字节,n <= -4 时被 need 拒绝/无推进被守卫拦截
+                self.advance(4 + n)?;
+            }
+            TARS_SIMPLE_LIST => {
+                self.take_head()?;
+                let n = self.read_int(0)?;
+                self.advance(n)?;
+            }
+            TARS_LIST => {
+                let n = self.read_int(0)?;
+                if n > self.data.len() as i64 {
+                    return Err(format!("bad tars list size: {n}"));
+                }
+                // 负 size:Python range(负数) 空转 -> 当作空容器跳过(与 Python 原体一致)
+                for _ in 0..n.max(0) {
+                    let (t2, _) = self.take_head()?;
+                    self.skip(t2)?;
+                }
+            }
+            TARS_MAP => {
+                let n = self.read_int(0)?;
+                if n > self.data.len() as i64 {
+                    return Err(format!("bad tars map size: {n}"));
+                }
+                for _ in 0..n.max(0) {
+                    let (t2, _) = self.take_head()?;
+                    self.skip(t2)?;
+                    let (t3, _) = self.take_head()?;
+                    self.skip(t3)?;
+                }
+            }
+            TARS_STRUCT_BEGIN => self.skip_to_struct_end()?,
+            TARS_STRUCT_END | TARS_ZERO_TAG => {}
+            _ => return Err(format!("Unknown tars type: {typ}")),
+        }
+        Ok(())
+    }
+
+    fn skip_to_struct_end(&mut self) -> Result<(), String> {
+        loop {
+            let Some((typ, _)) = self.peek_field() else {
+                return Ok(());
+            };
+            if typ == TARS_STRUCT_END {
+                self.take_head()?;
+                return Ok(());
+            }
+            let before = self.pos;
+            self.take_head()?;
+            self.skip(typ)?;
+            self.assert_progress(before)?;
+        }
+    }
+
+    fn goto(&mut self, tag: u8) -> Result<Option<(u8, u8)>, String> {
+        loop {
+            let Some((typ, cur_tag)) = self.peek_field() else {
+                return Ok(None);
+            };
+            if typ == TARS_STRUCT_END || cur_tag > tag {
+                return Ok(None);
+            }
+            let before = self.pos;
+            self.take_head()?;
+            if cur_tag == tag {
+                return Ok(Some((typ, tag)));
+            }
+            self.skip(typ)?;
+            self.assert_progress(before)?;
+        }
+    }
+
+    // 对齐 read_int:缺失或类型不符返回 default=0;ZERO_TAG 返回 0
+    fn read_int(&mut self, tag: u8) -> Result<i64, String> {
+        let Some((typ, _)) = self.goto(tag)? else {
+            return Ok(0);
+        };
+        let value = match typ {
+            TARS_ZERO_TAG => 0,
+            TARS_INT1 => {
+                self.need(1)?;
+                let v = self.data[self.pos] as i8 as i64;
+                self.pos += 1;
+                v
+            }
+            TARS_INT2 => {
+                self.need(2)?;
+                let v = i16::from_be_bytes([self.data[self.pos], self.data[self.pos + 1]]) as i64;
+                self.pos += 2;
+                v
+            }
+            TARS_INT4 => {
+                self.need(4)?;
+                let v = self.read_be_i32(self.pos) as i64;
+                self.pos += 4;
+                v
+            }
+            TARS_INT8 => {
+                self.need(8)?;
+                let v = i64::from_be_bytes([
+                    self.data[self.pos],
+                    self.data[self.pos + 1],
+                    self.data[self.pos + 2],
+                    self.data[self.pos + 3],
+                    self.data[self.pos + 4],
+                    self.data[self.pos + 5],
+                    self.data[self.pos + 6],
+                    self.data[self.pos + 7],
+                ]);
+                self.pos += 8;
+                v
+            }
+            _ => {
+                self.skip(typ)?;
+                return Ok(0);
+            }
+        };
+        Ok(value)
+    }
+
+    // 读取 STRING1(单字节长度)/STRING4(4 字节大端长度)的长度域并消费它
+    fn read_len(&mut self, typ: u8) -> Result<i64, String> {
+        if typ == TARS_STRING1 {
+            self.need(1)?;
+            let n = self.data[self.pos] as i64;
+            self.advance(1)?;
+            Ok(n)
+        } else {
+            self.need(4)?;
+            let n = self.read_be_i32(self.pos) as i64;
+            self.advance(4)?;
+            Ok(n)
+        }
+    }
+
+    // 先 need(n) 再切片并推进:负长度/越界在此拒成 ValueError(等价 Python _need + 切片 + _advance)
+    fn take_slice(&mut self, n: i64) -> Result<&'a [u8], String> {
+        let len = self.need(n)?;
+        let slice = &self.data[self.pos..self.pos + len];
+        self.pos += len;
+        Ok(slice)
+    }
+
+    // 对齐 read_string:缺失/类型不符返回 "";ZERO_TAG 返回 "";UTF-8 忽略错误解码
+    fn read_string(&mut self, tag: u8) -> Result<String, String> {
+        let Some((typ, _)) = self.goto(tag)? else {
+            return Ok(String::new());
+        };
+        match typ {
+            TARS_ZERO_TAG => Ok(String::new()),
+            TARS_STRING1 | TARS_STRING4 => {
+                let n = self.read_len(typ)?;
+                let bytes = self.take_slice(n)?;
+                Ok(decode_utf8_ignore(bytes))
+            }
+            _ => {
+                self.skip(typ)?;
+                Ok(String::new())
+            }
+        }
+    }
+
+    // 对齐 read_bytes:缺失/类型不符返回空;SIMPLE_LIST 与 STRING1/4 均视作字节串
+    fn read_bytes(&mut self, tag: u8) -> Result<Vec<u8>, String> {
+        let Some((typ, _)) = self.goto(tag)? else {
+            return Ok(Vec::new());
+        };
+        match typ {
+            TARS_ZERO_TAG => Ok(Vec::new()),
+            TARS_SIMPLE_LIST => {
+                self.take_head()?;
+                let n = self.read_int(0)?;
+                Ok(self.take_slice(n)?.to_vec())
+            }
+            TARS_STRING1 | TARS_STRING4 => {
+                let n = self.read_len(typ)?;
+                Ok(self.take_slice(n)?.to_vec())
+            }
+            _ => {
+                self.skip(typ)?;
+                Ok(Vec::new())
+            }
+        }
+    }
+
+    // 对齐 read_struct 的「是否进入结构体」判定:缺失/ZERO_TAG/非 STRUCT_BEGIN 返回 false
+    // (非 STRUCT_BEGIN 的字段体被跳过),只有 STRUCT_BEGIN 返回 true,由调用方解析字段后 finish_struct
+    fn enter_struct(&mut self, tag: u8) -> Result<bool, String> {
+        let Some((typ, _)) = self.goto(tag)? else {
+            return Ok(false);
+        };
+        match typ {
+            TARS_ZERO_TAG => Ok(false),
+            TARS_STRUCT_BEGIN => Ok(true),
+            _ => {
+                self.skip(typ)?;
+                Ok(false)
+            }
+        }
+    }
+
+    fn finish_struct(&mut self) -> Result<(), String> {
+        loop {
+            let Some((typ, _)) = self.peek_field() else {
+                return Ok(());
+            };
+            if typ == TARS_STRUCT_END {
+                self.take_head()?;
+                return Ok(());
+            }
+            let before = self.pos;
+            self.take_head()?;
+            self.skip(typ)?;
+            self.assert_progress(before)?;
+        }
+    }
+}
+
+// 对齐 bytes.decode("utf-8", errors="ignore"):跳过非法字节序列(含截断的多字节尾部),
+// 不插入 U+FFFD。Rust 的 Utf8Error 按最大非法子段给出 error_len,与 Python 的忽略粒度一致。
+fn decode_utf8_ignore(mut bytes: &[u8]) -> String {
+    let mut out = String::new();
+    loop {
+        match std::str::from_utf8(bytes) {
+            Ok(valid) => {
+                out.push_str(valid);
+                break;
+            }
+            Err(err) => {
+                let valid_up_to = err.valid_up_to();
+                if let Ok(valid) = std::str::from_utf8(&bytes[..valid_up_to]) {
+                    out.push_str(valid);
+                }
+                match err.error_len() {
+                    Some(len) => bytes = &bytes[valid_up_to + len..],
+                    None => break,
+                }
+            }
+        }
+    }
+    out
+}
+
+// 对齐 huya.py 的 decode_message -> _decode_push_message -> _decode_chat/online 三层:
+// 返回 None(非推送帧或未知 uri)/ ("chat", nick, content, font_color) / ("online", "", "", online)。
+// 任意畸形帧返回 Err(ValueError):Python 原体在部分截断路径抛 IndexError/struct.error,
+// 平台侧 except Exception 对两者一视同仁,扩展侧统一收口为 ValueError 属收紧而非放宽。
+fn decode_hy_push_inner(data: &[u8]) -> Result<Option<(String, String, String, i64)>, String> {
+    let mut stream = TarsReader::new(data);
+    let cmd_type = stream.read_int(0)?;
+    if cmd_type != 7 {
+        return Ok(None);
+    }
+    let push_data = stream.read_bytes(1)?;
+    let mut push = TarsReader::new(&push_data);
+    let uri = push.read_int(1)?;
+    let msg = push.read_bytes(2)?;
+    if uri == 1400 {
+        let mut chat = TarsReader::new(&msg);
+        let nick = if chat.enter_struct(0)? {
+            let value = chat.read_string(2)?;
+            chat.finish_struct()?;
+            value
+        } else {
+            String::new()
+        };
+        let content = chat.read_string(3)?;
+        let mut font_color: i64 = 0;
+        if chat.enter_struct(6)? {
+            font_color = chat.read_int(0)?;
+            chat.finish_struct()?;
+        }
+        return Ok(Some(("chat".to_string(), nick, content, font_color)));
+    }
+    if uri == 8006 {
+        let mut online_stream = TarsReader::new(&msg);
+        let online = online_stream.read_int(0)?;
+        return Ok(Some(("online".to_string(), String::new(), String::new(), online)));
+    }
+    Ok(None)
+}
+
+#[pyfunction]
+fn decode_hy_push(data: &Bound<'_, PyBytes>) -> PyResult<Option<(String, String, String, i64)>> {
+    decode_hy_push_inner(data.as_bytes()).map_err(pyo3::exceptions::PyValueError::new_err)
+}
+
+// ---------------- SSRF IP 字面量纯算术子集(inet_aton 归一) ----------------
+// 对齐 src/stream_select.py::_aton_part/_ipv4_from_aton 与 src/web_config.py::_parse_aton_part/
+// _ipv4_from_aton 的收敛实现:只做 ASCII 整数算术(8/10/16 进制、前导零、1~4 段、越界),
+// 产出 IPv4 的 u32;**不触碰 ipaddress 的 is_private/is_reserved 语义面**(那部分随 CPython
+// 版本漂移,留在 Python)。两份 Python 原体已收敛为同一严格口径(只收 ASCII 数字,
+// 不收符号/下划线/空白/非 ASCII 数字),与本函数逐输入等价(可行性报告 P2)。
+
+fn parse_aton_part(part: &str) -> Option<u32> {
+    if part.is_empty() {
+        return None;
+    }
+    let bytes = part.as_bytes();
+    let (digits, base): (&[u8], u32) = if bytes.len() >= 2 && bytes[0] == b'0' && (bytes[1] == b'x' || bytes[1] == b'X')
+    {
+        (&bytes[2..], 16)
+    } else if bytes[0] == b'0' && bytes.len() > 1 {
+        (&bytes[1..], 8)
+    } else {
+        (bytes, 10)
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    let mut value: u64 = 0;
+    for &b in digits {
+        let digit = match b {
+            b'0'..=b'9' => (b - b'0') as u32,
+            b'a'..=b'f' => (b - b'a' + 10) as u32,
+            b'A'..=b'F' => (b - b'A' + 10) as u32,
+            _ => return None,
+        };
+        if digit >= base {
+            return None;
+        }
+        value = value * base as u64 + digit as u64;
+        // 合法 IPv4 任何段都不超过 u32::MAX(末段上限 2^32-1),超界即不可恢复为合法地址
+        if value > u32::MAX as u64 {
+            return None;
+        }
+    }
+    Some(value as u32)
+}
+
+// 对齐 _ipv4_from_aton:返回 u32 形式的 IPv4 地址(网络序数值),非法形态返回 None
+fn ipv4_from_aton_inner(host: &str) -> Option<u32> {
+    let parts: Vec<&str> = host.split('.').collect();
+    let n = parts.len();
+    if n == 0 || n > 4 {
+        return None;
+    }
+    let last = n - 1;
+    let mut total: u32 = 0;
+    for (i, part) in parts.iter().enumerate() {
+        let value = parse_aton_part(part)?;
+        if i < last {
+            if value > 0xFF {
+                return None;
+            }
+            total |= value << (8 * (3 - i));
+        } else {
+            let limit: u64 = 1u64 << (8 * (5 - n));
+            if (value as u64) >= limit {
+                return None;
+            }
+            total |= value;
+        }
+    }
+    Some(total)
+}
+
+#[pyfunction]
+fn ipv4_from_aton(host: &str) -> Option<u32> {
+    ipv4_from_aton_inner(host)
+}
+
+// ---------------- X-Bogus 字节运算(RC4 + 自定义 base64) ----------------
+// 对齐 src/platforms/_xbogus.py::_rc4_encrypt / _encode_base64:只下沉纯字节运算,
+// MD5/random 留在 Python(hashlib 已是 C 实现,随机源需与调用方同源;可行性报告 P3)。
+// 字母表与 Python 侧 XBOGUS_ALPHABET 逐字对齐,差分锁见 tests/test_differential_rust_core.py。
+
+const XBOGUS_ALPHABET: &[u8; 64] =
+    b"Dkdpgh4ZKsQB80/Mfvw36XI1R25+WUAlEi7NLboqYTOPuzmFjJnryx9HVGcaStCe";
+
+// 对齐 _rc4_encrypt(key, data):单字节密钥 RC4(KSA + PRGA)。key 取低 8 位:
+// Python 侧 (j + s[i] + key) & 0xFF 对任意整数等价于 mod 256(含负数)。
+fn rc4_encrypt_bytes(key: i64, data: &[u8]) -> Vec<u8> {
+    let key = (key & 0xFF) as u8;
+    let mut s = [0u8; 256];
+    for (i, slot) in s.iter_mut().enumerate() {
+        *slot = i as u8;
+    }
+    let mut j: u8 = 0;
+    for i in 0..256 {
+        j = j.wrapping_add(s[i]).wrapping_add(key);
+        s.swap(i, j as usize);
+    }
+    let mut out = data.to_vec();
+    let mut ii: u8 = 0;
+    let mut jj: u8 = 0;
+    for byte in out.iter_mut() {
+        ii = ii.wrapping_add(1);
+        jj = jj.wrapping_add(s[ii as usize]);
+        s.swap(ii as usize, jj as usize);
+        let k = s[s[ii as usize].wrapping_add(s[jj as usize]) as usize];
+        *byte ^= k;
+    }
+    out
+}
+
+#[pyfunction]
+fn rc4_encrypt<'py>(py: Python<'py>, key: i64, data: &Bound<'py, PyBytes>) -> Bound<'py, PyBytes> {
+    let out = rc4_encrypt_bytes(key, data.as_bytes());
+    PyBytes::new(py, &out)
+}
+
+// 对齐 _encode_base64(data):每 3 字节切 4 个 6bit 值,用 X-Bogus 自定义表映射;
+// 尾部规则与标准 base64 一致(余 1 字节补 "=="、余 2 字节补 "="),空输入返回空串。
+fn xbogus_base64_str(bytes: &[u8]) -> String {
+    let n = bytes.len();
+    let mut out = String::with_capacity(n.div_ceil(3) * 4);
+    let mut i = 0;
+    while i < n {
+        let b0 = bytes[i];
+        let b1 = if i + 1 < n { bytes[i + 1] } else { 0 };
+        let b2 = if i + 2 < n { bytes[i + 2] } else { 0 };
+        out.push(XBOGUS_ALPHABET[((b0 >> 2) & 0x3F) as usize] as char);
+        out.push(XBOGUS_ALPHABET[(((b0 << 4) | (b1 >> 4)) & 0x3F) as usize] as char);
+        if i + 1 < n {
+            out.push(XBOGUS_ALPHABET[(((b1 << 2) | (b2 >> 6)) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if i + 2 < n {
+            out.push(XBOGUS_ALPHABET[(b2 & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        i += 3;
+    }
+    out
+}
+
+#[pyfunction]
+fn xbogus_base64(data: &Bound<'_, PyBytes>) -> String {
+    xbogus_base64_str(data.as_bytes())
+}
+
 // PyO3 模块注册:函数名与 .pyi 存根、Python 侧覆盖模式逐一对齐
 #[pymodule]
 #[pyo3(name = "_dlr_core")]
@@ -772,6 +1342,10 @@ fn dlr_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(is_recordable_url, m)?)?;
     m.add_function(wrap_pyfunction!(registrable_domain, m)?)?;
     m.add_function(wrap_pyfunction!(is_same_probe_scope, m)?)?;
+    m.add_function(wrap_pyfunction!(decode_hy_push, m)?)?;
+    m.add_function(wrap_pyfunction!(ipv4_from_aton, m)?)?;
+    m.add_function(wrap_pyfunction!(rc4_encrypt, m)?)?;
+    m.add_function(wrap_pyfunction!(xbogus_base64, m)?)?;
     Ok(())
 }
 
@@ -832,5 +1406,106 @@ mod tests {
     fn test_urlsplit_nfkc_reject() {
         // \u2100 NFKC 展开为 "a/c" → netloc 注入形态,构造期必须报错
         assert!(urlsplit("http://exa\u{2100}mple/").is_err());
+    }
+
+    #[test]
+    fn test_ipv4_from_aton_forms() {
+        assert_eq!(ipv4_from_aton_inner("2130706433"), Some(0x7F00_0001));
+        assert_eq!(ipv4_from_aton_inner("0177.0.0.1"), Some(0x7F00_0001));
+        assert_eq!(ipv4_from_aton_inner("127.1"), Some(0x7F00_0001));
+        assert_eq!(ipv4_from_aton_inner("0x7f.0.0.1"), Some(0x7F00_0001));
+        assert_eq!(ipv4_from_aton_inner("0x7f000001"), Some(0x7F00_0001));
+        assert_eq!(ipv4_from_aton_inner("1.2.3"), Some(0x0102_0003));
+        assert_eq!(ipv4_from_aton_inner("0"), Some(0));
+        assert_eq!(ipv4_from_aton_inner("255.255.255.255"), Some(u32::MAX));
+        assert_eq!(ipv4_from_aton_inner("256.1.1.1"), None);
+        assert_eq!(ipv4_from_aton_inner("999.1.1.1"), None);
+        assert_eq!(ipv4_from_aton_inner("1.2.3.4.5"), None);
+        assert_eq!(ipv4_from_aton_inner("example.com"), None);
+        // 严格口径:符号/下划线/空白/非 ASCII 数字/双前缀一律拒(与收敛后的 Python 原体一致)
+        assert_eq!(ipv4_from_aton_inner("+1"), None);
+        assert_eq!(ipv4_from_aton_inner("-1"), None);
+        assert_eq!(ipv4_from_aton_inner("1_0"), None);
+        assert_eq!(ipv4_from_aton_inner(" 1"), None);
+        assert_eq!(ipv4_from_aton_inner("0x0x10"), None);
+        assert_eq!(ipv4_from_aton_inner("１２"), None);
+    }
+
+    #[test]
+    fn test_rc4_and_xbogus_base64() {
+        // 期望值以 Python 原体实测钉定(2026-12-20,Python 3.15 venv)
+        assert_eq!(
+            rc4_encrypt_bytes(1, b"Plaintext"),
+            vec![0x56, 0x64, 0x6f, 0x67, 0x76, 0x54, 0x4c, 0x51, 0x4d]
+        );
+        assert_eq!(
+            rc4_encrypt_bytes(255, b"Plaintext"),
+            vec![0x3d, 0x49, 0x4e, 0x4d, 0x1e, 0x27, 0x7e, 0xc8, 0x4d]
+        );
+        assert_eq!(xbogus_base64_str(b""), "");
+        assert_eq!(xbogus_base64_str(b"a"), "Rf==");
+        assert_eq!(xbogus_base64_str(b"ab"), "RIK=");
+        assert_eq!(xbogus_base64_str(b"abc"), "RIsN");
+        assert_eq!(xbogus_base64_str(b"abcd"), "RIsN2D==");
+        assert_eq!(xbogus_base64_str(&[0x00]), "DD==");
+        assert_eq!(xbogus_base64_str(&[0xff, 0xff]), "eeS=");
+        assert_eq!(xbogus_base64_str(&[1, 2, 3, 4, 5]), "DfKpkD6=");
+    }
+
+    // 构造一个 HYMessage 弹幕推送帧(与 tests/test_huya_tars_simple_list.py 的官方编码同构)
+    fn hy_chat_frame(nick: &str, content: &str, font_color: i32) -> Vec<u8> {
+        let mut msg = Vec::new();
+        msg.push(TARS_STRUCT_BEGIN);
+        msg.push((2 << 4) | TARS_STRING1);
+        msg.push(nick.len() as u8);
+        msg.extend_from_slice(nick.as_bytes());
+        msg.push(TARS_STRUCT_END);
+        msg.push((3 << 4) | TARS_STRING1);
+        msg.push(content.len() as u8);
+        msg.extend_from_slice(content.as_bytes());
+        msg.push((6 << 4) | TARS_STRUCT_BEGIN);
+        msg.push(TARS_INT4);
+        msg.extend_from_slice(&font_color.to_be_bytes());
+        msg.push(TARS_STRUCT_END);
+        let mut push = Vec::new();
+        push.push((1 << 4) | TARS_INT2);
+        push.extend_from_slice(&1400i16.to_be_bytes());
+        push.push((2 << 4) | TARS_SIMPLE_LIST);
+        push.push(TARS_INT1);
+        push.push(TARS_INT1);
+        push.push(msg.len() as u8);
+        push.extend_from_slice(&msg);
+        let mut frame = Vec::new();
+        frame.push(TARS_INT1);
+        frame.push(7);
+        frame.push((1 << 4) | TARS_SIMPLE_LIST);
+        frame.push(TARS_INT1);
+        frame.push(TARS_INT1);
+        frame.push(push.len() as u8);
+        frame.extend_from_slice(&push);
+        frame
+    }
+
+    #[test]
+    fn test_decode_hy_push_chat_and_malformed() {
+        let frame = hy_chat_frame("测试用户", "你好呀", 0xFFFFFF);
+        assert_eq!(
+            decode_hy_push_inner(&frame).unwrap(),
+            Some(("chat".to_string(), "测试用户".to_string(), "你好呀".to_string(), 0xFFFFFF))
+        );
+        // 非推送 cmd_type
+        assert_eq!(decode_hy_push_inner(&[0x00, 0x01]).unwrap(), None);
+        // 空帧:read_int 缺省 0 -> 非推送,不报错(与 Python 原体一致)
+        assert_eq!(decode_hy_push_inner(b"").unwrap(), None);
+        // 畸形帧:tag0 STRING1 截断 -> Err(ValueError)
+        assert!(decode_hy_push_inner(&[0x06]).is_err());
+        // 未知类型字段(外层 tag0 typ=14) -> Err
+        assert!(decode_hy_push_inner(&[0x0E]).is_err());
+        // 负长度 STRING4(tag1 字段) -> Err
+        assert!(decode_hy_push_inner(&[0x00, 0x07, 0x17, 0xFF, 0xFF, 0xFF, 0xFF]).is_err());
+        // 截断前缀:所有前缀都不得挂死/越界,统一走 Ok(None) 或 Err
+        for cut in 0..frame.len() {
+            let _ = decode_hy_push_inner(&frame[..cut]);
+        }
     }
 }

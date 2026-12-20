@@ -17,10 +17,23 @@ import sys
 import threading
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Iterable, cast
+from typing import Any, Iterable, cast
 
 from src.config_bool import parse_config_bool
 from src.utils import atomic_write_text
+
+# ---- Rust 加速层（可选降级） ----
+# 与 main.py / stream_select.py 同一契约：扩展缺失时 _dlr_core_mod 置 None，_ipv4_from_aton
+# 回退纯 Python 原体（降级路径与差分基准）；差分测试经 monkeypatch 本标志切换双实现。
+# 只下沉 inet_aton 纯算术子集，ipaddress 的 is_private/is_reserved 等属性语义留在 Python
+# （随 CPython 版本漂移，可行性报告 P2 风险①）。
+_dlr_core_mod: Any = None
+try:
+    from src import _dlr_core as _dlr_core_impl
+
+    _dlr_core_mod = _dlr_core_impl
+except ImportError:
+    pass  # pragma: no cover —— 扩展缺失属降级形态
 
 # 与 main.py 保持一致的文本编码
 TEXT_ENCODING = "utf-8-sig"
@@ -341,6 +354,11 @@ def _ipv4_from_aton(host: str) -> ipaddress.IPv4Address | None:
     # 把 inet_aton 允许但 ipaddress 拒绝的缩写形态（2130706433 / 0177.0.0.1 / 127.1 / 0x7f.0.0.1）
     # 还原成规范 IPv4：这些形态最终都会被 glibc/Windows 的解析器还原为 127.0.0.1，必须在**本层**同款归一；
     # 若当作主机名交给 DNS，等于「看起来不像 IP 就先放行」。
+    # Rust 加速（可行性报告 P2）：扩展侧 ipv4_from_aton 与下方 Python 原体同为严格 ASCII 算术，
+    # 且与 stream_select._ipv4_from_aton 共用同一判据（收敛为一份）。
+    if _dlr_core_mod is not None:
+        value = cast(int | None, _dlr_core_mod.ipv4_from_aton(host))
+        return None if value is None else ipaddress.IPv4Address(value)
     parts = host.split(".")
     n = len(parts)
     if not 1 <= n <= 4:

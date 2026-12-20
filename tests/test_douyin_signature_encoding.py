@@ -62,3 +62,33 @@ def test_start_without_room_id_calls_on_close() -> None:
     client = douyin_mod.DouyinDanmaku(on_message=MagicMock(), on_close=closed.append, on_ready=None)
     asyncio.run(client.start({"room_id": "", "user_id": "1", "cookie": "ttwid=1"}))
     assert closed
+
+
+def test_rust_extension_signature_parity_when_available(monkeypatch: pytest.MonkeyPatch) -> None:
+    # P3 差分扩展点（扩展缺失时跳过；完整语料见 tests/test_differential_rust_core.py）：
+    # 扩展开/关两形态的 danmaku_signature 输出逐字节一致（随机源用命名空间替身钉定）。
+    import types
+
+    from src.platforms import _xbogus as xb
+
+    if xb._dlr_core_mod is None:
+        pytest.skip("Rust 扩展未编译(降级形态,差分跳过)")
+
+    def _run(flag: object) -> list[str]:
+        orig_mod = xb._dlr_core_mod
+        xb._dlr_core_mod = flag
+        seq = iter([3, 199, 0, 254, 7, 42])
+        monkeypatch.setattr(xb, "random", types.SimpleNamespace(randint=lambda a, b: next(seq)))
+        try:
+            return [
+                xb.danmaku_signature(room, uid)
+                for room, uid in (
+                    ("7383573503129258802", "7383588170770138661"),
+                    ("房间号", "用户😀"),
+                    ("", ""),
+                )
+            ]
+        finally:
+            xb._dlr_core_mod = orig_mod
+
+    assert _run(None) == _run(xb._dlr_core_mod)

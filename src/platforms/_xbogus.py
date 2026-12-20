@@ -7,6 +7,19 @@ from __future__ import annotations
 
 import hashlib
 import random
+from typing import Any, cast
+
+# ---- Rust 加速层（可选降级） ----
+# 与 main.py / stream_select.py 同一契约：扩展缺失时 _dlr_core_mod 置 None，_rc4_encrypt 与
+# _encode_base64 回退纯 Python 原体（降级路径与差分基准）；差分测试经 monkeypatch 本标志切换
+# 双实现。只下沉 RC4 与自定义 base64，MD5/random 留在 Python（hashlib 已是 C 实现；可行性报告 P3）。
+_dlr_core_mod: Any = None
+try:
+    from src import _dlr_core as _dlr_core_impl
+
+    _dlr_core_mod = _dlr_core_impl
+except ImportError:
+    pass  # pragma: no cover —— 扩展缺失属降级形态
 
 XBOGUS_ALPHABET = "Dkdpgh4ZKsQB80/Mfvw36XI1R25+WUAlEi7NLboqYTOPuzmFjJnryx9HVGcaStCe"
 # 表内含 '+' 与 '/'：本端签名输出按上游行为**不做** percent-encode（理由与回归说明
@@ -18,6 +31,10 @@ _EMPTY_MD5_BYTES = (0x45, 0x3F)
 
 # 用单字节密钥 key 对 data 做 RC4 加密（与 dart rc4Encrypt 一致；原地修改传入的 bytearray，无返回值）。
 def _rc4_encrypt(key: int, data: bytearray) -> None:
+    # Rust 加速：扩展侧返回新字节串，此处回写调用方传入的 bytearray（原地修改语义不变）
+    if _dlr_core_mod is not None:
+        data[:] = cast(bytes, _dlr_core_mod.rc4_encrypt(key, bytes(data)))
+        return
     s = list(range(256))
     j = 0
     for i in range(256):
@@ -39,6 +56,9 @@ def _rc4_encrypt(key: int, data: bytearray) -> None:
 
 # 把 data 按每 3 字节切成 4 个 6bit 值，用 X-Bogus 自定义字符表映射为字符串并返回。
 def _encode_base64(data: bytes) -> str:
+    # Rust 加速：扩展缺失时走下方纯 Python 原体（含空输入与 1/2 余数字节的 '=' 尾部规则）
+    if _dlr_core_mod is not None:
+        return cast(str, _dlr_core_mod.xbogus_base64(data))
     # 与 dart encodeBase64 一致：alphabetLookup[standardAlphabet.codeUnitAt(v)] == xbogusAlphabet[v]，
     # 即每组 6 bit 值 v 直接输出 xbogusAlphabet[v]。[历史注] 曾误用按 ASCII 码建的查表导致全 0（NUL）。
     # 按标准 base64 尾部规则处理：余 1 字节补 '=='、余 2 字节补 '='——签名链路上游长度随 query
