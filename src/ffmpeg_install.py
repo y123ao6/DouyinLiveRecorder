@@ -1019,11 +1019,10 @@ def install_ffmpeg_linux() -> bool:
         # 末尾的直下兜底，与该处自述的顺序判据正相反。is_RHS 的语义就是「还要不要试 apt」，异常轮同样属
         # 「没装上」。代价可控：RHEL 系上 apt 本就不存在，只会多一条「apt command not found」的既有 error
         # 日志。
-        # [行为变更] tests/test_ffmpeg_install.py::TestLinuxExtraBranches::test_yum_probe_crash_keeps_rhs_semantics
-        # 曾把「apt 不被触达」当既有语义钉住（锁的是本条要修的缺陷本身），已随 L-14 改判为「yum 抛错后必须
-        # 仍试 apt」。副作用：改完后走到 `if not is_RHS:` 时该标志恒为 False（yum 成功那一支已 return），守卫
+        # 副作用：本分支之后走到 `if not is_RHS:` 时该标志恒为 False（yum 成功那一支已 return），守卫
         # 成为形式上的恒真判断——刻意保留而不删，它仍是「两条包管理器路径」这一结构的落点。
-        # 回归锁：tests/test_ffmpeg_install.py::TestLinuxExtraBranches::test_yum_probe_crash_still_tries_apt。
+        # 回归锁：tests/test_ffmpeg_install.py::TestLinuxExtraBranches::test_yum_probe_crash_still_tries_apt
+        # （旧用例 ::test_yum_probe_crash_keeps_rhs_semantics 曾把「apt 不被触达」钉为既有语义，已随 L-14 改判）。
         is_RHS = False
 
     # 尝试 apt (Debian/Ubuntu)

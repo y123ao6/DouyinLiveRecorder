@@ -439,12 +439,11 @@ def _reject_dangerous_baseline(baseline: Path) -> str | None:
     # 不放行（否则等于把整棵家目录树声明成「工作区」，把上面两条防线一次让掉）。
     # 位置必须在这里而不是并入 home 那条：Windows 侧的 system_roots 含 `C:\Users`，检出在
     # `C:\Users\<you>\repo` 时其下的快照目录会先被那条 `sr in resolved.parents` 误拒。
-    # S-13：这一段原先是「命中即 return None」的放行分支，未命中则继续往下走，
-    # 末尾还有一条 `return None` —— 于是 cwd 之外的任意绝对路径（`--snapshot D:\OtherRepo`、
-    # `/srv/data`、`E:\backup`）落到函数末尾被放行，rmtree 整树删除无关目录。排除式黑名单无法
-    # 穷举危险形态（任何用户目录、挂载点、其它仓库都可能被误传），故改为**白名单正向判定**：
-    # 只有「严格位于 cwd 之下」这一种形态放行，其余一律拒绝。cwd 本身是家目录时也不放行
-    # （否则等于把整棵家目录树声明成「工作区」，把上面两条防线一次让掉）。
+    # S-13：本段是**白名单正向判定**（不放行的分支一律落到函数末尾拒绝），不再依赖排除式黑名单——
+    # 黑名单无法穷举危险形态（任何用户目录、挂载点、其它仓库都可能被误传），旧写法「命中即
+    # return None、未命中继续往下走」会让 cwd 之外的任意绝对路径（`--snapshot D:\OtherRepo`、
+    # `/srv/data`、`E:\backup`）落到末尾被放行、rmtree 整树删除无关目录。
+    # 只有「严格位于 cwd 之下」这一种形态放行；cwd 本身是家目录时不放行（理由同 M-23 末句）。
     if cwd is not None and (home is None or cwd != home) and cwd in resolved.parents:
         return None
     # S-13：白名单之外一律拒绝。系统目录清单保留，只为给出**更准确的理由**——它原本是

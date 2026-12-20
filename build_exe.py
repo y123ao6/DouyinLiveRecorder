@@ -1252,7 +1252,7 @@ _PIN_SIG_DETACHED = "detached"
 # asset 只在 shasums / github 两档需要（清单里的文件名 / GitHub 资产名），留空时按本次下载文件名匹配。
 # fingerprints 只在 signed 档需要（空白分隔的 40 位主钥指纹）：留空 / 任一项形状非法 = 未登记 =
 # 该槽**不可 adopt**（见 _pin_fingerprint_set 与 _pin_source_is_adoptable），没钉住钥匙指纹的「signed」
-# 等于没验。单钥时代该字段名为 fingerprint，2026-12-06 起改为集合以容纳 node 的多位 release manager。
+# 等于没验。字段为集合而非单值（node 官方签名由多位 release manager 轮流签发），旧单值名 fingerprint 已退役。
 _PIN_SOURCE_TABLE: dict[str, dict[str, dict[str, str]]] = {
     # "*" = 对所有运行时键生效，与 _env_pins() 接受 "any"/"*" 同一口径：node 的清单 URL 与平台
     # 无关（同一份 SHASUMS256.txt 里按文件名分列），写五遍只会埋下「改了四个忘了第五个」的漂移。

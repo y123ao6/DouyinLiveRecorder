@@ -180,7 +180,7 @@ def _safe_extract_id(url: str, default: str = "") -> str:
 async def _ensure_ttwid(proxy_addr: OptionalStr = None) -> str:
     # 委托给共享 ttwid.py 模块（带 threading.Lock 跨线程去重），
     # 解决多线程并发时重复拉取 ttwid 触发风控的问题。
-    # [历史注] 本模块的 _cached_ttwid 镜像变量已删除：全仓无任何读取点（ttwid.py 自己的同名镜像才是真缓存）。
+    # 本模块不另设 ttwid 镜像：唯一缓存就是 ttwid.py 内的同名变量。
     result = await _shared_get_ttwid(proxy_addr)
     return result
 

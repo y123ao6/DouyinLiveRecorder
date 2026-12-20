@@ -77,7 +77,7 @@ _js_compile_lock = threading.Lock()
 # 用例，不要靠 _check_js_hash 的静默分支。
 _JS_SHA256_EXPECTED: dict[str, str] = {
     # 口径：对 .js 的**原始字节**求 SHA256（rb 读取，不受 CRLF/LF 转换影响）；内容一变即须重算。
-    # [历史注] 历次重算（尾部补换行、脱敏、去死代码）均为非行为改动，签名链路未动。
+    # 重算的前提是纯非行为改动（尾部补换行、脱敏、去死代码）——签名算法与入参形态不得随之变化。
     "crypto-js.min.js": "9d13c4dba10bbf2b04d6c4e21c2246abf43be0fd356596c402d08eb4f9f0aecd",
     "haixiu.js": "e6ad6ce966868c56e08f3ae78056467ecdba38060692e47d536ad2210ac354c5",
     # 2026-10-28 重算：按 CODE_REVIEW_2026-10-27 4.2 删除 liveme.js 内 6 处调试打印

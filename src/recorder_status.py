@@ -33,7 +33,6 @@ def get_status() -> dict[str, object]:
     # 累计错误数必须在下面**同一次 max_request_lock 持锁**内与 error_window 一起快照：
     # 写侧 record_error 的 `error_count += 1` 是读-改-写三步，分开采样会拿到「加了一半」的旧值，
     # 面板随之出现「累计 0 / 窗口 3」这类互相矛盾的状态。此处只留初值占位。
-    # [历史注] 旧实现在本行无锁读一次 error_count。
     error_val: int = 0
     try:
         with main.record_state_lock:
