@@ -4,7 +4,7 @@ English&nbsp;&nbsp;|&nbsp;&nbsp;[简体中文](README.md)
 
 ## 💡 Introduction
 
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 [![Python Version](https://img.shields.io/badge/python-v3.14%2B%7Cv3.15%2B-blue?logo=python)](https://www.python.org/downloads/)
 [![Node.js Version](https://img.shields.io/badge/node.js-LTS_v24%2B%7CLTS_V26%2B-blue?logo=node.js)](https://nodejs.org/en/download)
 [![FFmpeg Version](https://img.shields.io/badge/ffmpeg-v9.1%2B-blue?logo=ffmpeg)](https://www.ffmpeg.org/download.html)

@@ -57,5 +57,6 @@
   "pythonVersion": "3.14",
   "venvPath": ".",
   "venv": ".venv",
-  "reportMissingModuleSource": "none"
+  "reportMissingModuleSource": "none",
+  "license": "SEE LICENSE IN LICENSE"
 }

@@ -11,6 +11,7 @@ publish = false
 # lib name 与包名解耦:cargo 包名用连字符惯例,crate 名用下划线;扩展模块的对外名由
 # #[pymodule] 的 #[pyo3(name = "_dlr_core")] 决定,与本名无关。
 name = "douyin_live_recorder_core"
+license-file = "LICENSE"
 crate-type = ["cdylib"]
 
 [dependencies]
