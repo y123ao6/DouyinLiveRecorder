@@ -75,7 +75,7 @@ The hand-maintained sources are the **5** root documents (`AGENTS.md` plus the C
 - **Version**: 4.9.0 (single source of truth: `pyproject.toml`)
 - **Python**: >=3.14 (compatible through 3.15; source of truth `pyproject.toml [tool.douyin-live-recorder]`, regression lock `tests/test_runtime_version_compat.py`)
 - **Node.js**: both 24.22.2 / 26.14.0 LTS lines are supported (CI runs tests and runtime detection on both; Docker switches via `NODE_MAJOR`)
-- **Author / License**: y123ao6 / MIT
+- **Author / License**: y123ao6 / MITNC-1.0
 - **Entry points**: `douyin-recorder` → `main:main`; `douyin-recorder-gui` → `gui:main`; `douyin-recorder-web` → `web:main`
 - **Project URL**: [GitHub](https://github.com/y123ao6/DouyinLiveRecorder)
 
@@ -1621,6 +1621,8 @@ python scripts/smoke_test.py -c scripts/smoke_web.json -r smoke_report.html -f h
 
 > **Section index**: the verbatim bodies below were moved to the [archive volume](docs/changelog/code-wiki-history-en.md) ("Imported: current release window") on 2026-10-31; this section keeps only the heading index. Search the archive by the original heading text.
 >
+
+### v4.9.0 (2026-12-21) - Metadata single-source-of-truth audit and derived-artifact auto-alignment: license unified to MITNC-1.0 (PKG-INFO switched to `License-Expression`, the PEP 639-conflicting MIT classifier removed, setuptools rebuild restored to RC=0); PKG-INFO embedded README byte-aligned with README.md; `sync_metadata.py --check` extended to compare the embedded README body (drift exits 1, with 2 mutation checks) and wired into the AGENTS gate block / pre-commit / ci.yml, full body in the [archive](docs/changelog/code-wiki-history-en.md)
 
 ### v4.9.0 (2026-12-21) - Repo-wide comment audit (263 files / 28,526 comment lines): 3 pure-history notes, 2 duplicate blocks and 9 tombstones removed (`error_threshold` / `timestamp_ms` / the `read_config_value` alias / `_URL_VALUE_RE` / `get_live_room_id` / `ChallengePageError` / the Lanzou fallback tail / two "was here" notes in node_install) plus 5 size-only annotations in `build_exe.py`; the 13% comment-density floor is retired (`--min-density` removed, density is statistics only, with a new "low density is not a violation" regression lock); AGENTS "append-only comments" becomes "delete/rewrite allowed once licensed"; full body in the [archive](docs/changelog/code-wiki-history-en.md)
 

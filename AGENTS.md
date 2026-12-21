@@ -6,7 +6,7 @@
 
 - **名称 / 版本**: DouyinLiveRecorder 4.9.0（唯一事实源 `pyproject.toml` 的 `version`，动态读取见「关键约定」#1）
 - **描述**: 支持抖音、TikTok、YouTube、快手等 51 个平台的直播录制工具
-- **许可证**: MIT
+- **许可证**: MITNC-1.0
 
 ## 风险控制（前置）
 
@@ -152,6 +152,7 @@ python scripts/compile_po.py --check
 python scripts/check_version.py
 python scripts/check_runtime_pins.py  # 只查结构；--strict（发布路径）见 dlr-dev-playbook references/ci-workflow.md
 python scripts/check_skill_agents_consistency.py  # Skill 目录与 AGENTS.md 表格一致性
+python scripts/sync_metadata.py --check  # uv.lock/egg-info 版本与 PKG-INFO 内嵌 README 一致性
 ```
 
 - `python scripts/run_gates.py` 按原顺序跑完全部 `--check` 型门禁，任一失败非 0 退出；`--list`/`--only`/`--keep-going` 用于排障。脚本运行时解析上方 bash 块，**本节仍是唯一事实源**。
@@ -184,7 +185,7 @@ python scripts/check_skill_agents_consistency.py  # Skill 目录与 AGENTS.md �
 
 ## 关键约定
 
-1. **版本号同步**: 唯一事实源 `pyproject.toml`；`main.py`/`src/web_api.py` 经 `importlib.metadata` 读取，`Dockerfile` 经 `APP_VERSION` 注入。改版本后运行 `python scripts/sync_metadata.py` 重生成 `uv.lock` 与 `DouyinLiveRecorder.egg-info`；`scripts/check_version.py` 校验动态消费方。
+1. **版本号同步**: 唯一事实源 `pyproject.toml`；`main.py`/`src/web_api.py` 经 `importlib.metadata` 读取，`Dockerfile` 经 `APP_VERSION` 注入。改版本后运行 `python scripts/sync_metadata.py` 重生成 `uv.lock` 与 `DouyinLiveRecorder.egg-info`；`scripts/check_version.py` 校验动态消费方。**改 `README.md` 后同样必须跑 `python scripts/sync_metadata.py` 重生 egg-info**：PKG-INFO 内嵌 README 正文是派生品，单独改 README 不重生会让二者漂移；`scripts/sync_metadata.py --check` 已把内嵌正文纳入比对（漂移退 1），CI static 与 pre-commit 双重拦截。
 2. **行宽**: 120 字符（Ruff 格式 + 导入序统一）。
 7. **排除目录**: `node/`/`ffmpeg/`/`downloads/`/`__pycache__/` 在所有工具均排除。
 

@@ -928,7 +928,7 @@ brew install node
 
 ## 📄 许可证
 
-本项目基于 [MIT License](LICENSE) 开源，欢迎 Star 和 Fork！
+本项目基于 [MITNC-1.0 License](LICENSE) 开源，欢迎 Star 和 Fork！
 
 ## ⏳ 更新日志
 

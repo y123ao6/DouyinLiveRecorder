@@ -109,3 +109,10 @@ repos:
         always_run: true
         require_serial: true
         pass_filenames: false
+      - id: sync-metadata-check
+        name: sync_metadata.py --check (派生元数据与 PKG-INFO 内嵌 README 一致性)
+        entry: python scripts/sync_metadata.py --check
+        language: system
+        always_run: true
+        require_serial: true
+        pass_filenames: false

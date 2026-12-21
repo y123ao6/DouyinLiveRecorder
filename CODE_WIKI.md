@@ -75,7 +75,7 @@
 - **版本**: 4.9.0（唯一事实源 `pyproject.toml`）
 - **Python**: >=3.14（兼容至 3.15；范围事实源 `pyproject.toml [tool.douyin-live-recorder]`，回归锁 `tests/test_runtime_version_compat.py`）
 - **Node.js**: 24.22.2 / 26.14.0 两条 LTS 均受支持（CI 双线跑测试与运行时探测，Docker 用 `NODE_MAJOR` 切换）
-- **作者 / 开源协议**: y123ao6 / MIT
+- **作者 / 开源协议**: y123ao6 / MITNC-1.0
 - **入口**: `douyin-recorder` → `main:main`；`douyin-recorder-gui` → `gui:main`；`douyin-recorder-web` → `web:main`
 - **项目地址**: [GitHub](https://github.com/y123ao6/DouyinLiveRecorder)
 
@@ -1706,6 +1706,8 @@ python scripts/smoke_test.py -c scripts/smoke_web.json -r smoke_report.html -f h
 
 > **本节索引**：以下条目的逐字正文已于 2026-10-31 迁入 [归档卷](docs/changelog/code-wiki-history-zh.md) 的「迁入：当前发布周期」一节；本节仅保留标题索引，按标题原文可在归档卷检索。
 >
+
+### v4.9.0 (2026-12-21) — 元数据单一事实源全面对账与派生品自动对齐：license 统一 MITNC-1.0（PKG-INFO 改 `License-Expression`、移除与 PEP 639 冲突的 MIT classifier，setuptools 重建由报错恢复 RC=0）；PKG-INFO 内嵌 README 与 README.md 逐字节对齐；`sync_metadata.py --check` 扩展为比对内嵌 README 正文（漂移退 1，含变异验证×2），并纳入 AGENTS 门禁块 / pre-commit / ci.yml 三重拦截，正文见 [归档卷](docs/changelog/code-wiki-history-zh.md)
 
 ### v4.9.0 (2026-12-21) — 全仓注释审计（263 文件 / 28,526 行注释）：删除 3 处纯历史注、2 处重复块与 9 处墓碑注释（`error_threshold` / `timestamp_ms` / `read_config_value` 别名 / `_URL_VALUE_RE` / `get_live_room_id` / `ChallengePageError` / 蓝奏云兜底链尾 / node_install 两处「此处原有」）及 `build_exe.py` 5 处体积标注；取消 13% 注释密度强制下限（`--min-density` 移除、密度改纯统计，新增「低密度不判红」回归锁）；AGENTS「修改注释只增不改」改为「得到许可后可删改」，正文见 [归档卷](docs/changelog/code-wiki-history-zh.md)
 

@@ -40,6 +40,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PYPROJECT = ROOT / "pyproject.toml"
 UV_LOCK = ROOT / "uv.lock"
 EGG_INFO = ROOT / "DouyinLiveRecorder.egg-info"
+README = ROOT / "README.md"
 
 # —— 有界执行（M-94）———————————————————————————————
 # 三条生成步骤里唯一可能永不返回的是子进程：`uv lock` 解析索引要走网络、egg_info 走 setuptools
@@ -92,6 +93,14 @@ def _check_uv_lock(project: dict) -> bool:
     return True
 
 
+def _embedded_readme(pkg_info_text: str) -> str | None:
+    # PKG-INFO 的元数据头与 README 正文之间隔一个空行（RFC 822 头/体分界）。
+    # 先归一化行尾再切：PKG-INFO 通常是 CRLF、README.md 是 LF，直接比会假红。
+    normalized = pkg_info_text.replace("\r\n", "\n")
+    _head, sep, body = normalized.partition("\n\n")
+    return body if sep else None
+
+
 def _check_egg_info(project: dict) -> bool:
     # egg-info/PKG-INFO 的 Version 字段必须等于 pyproject（importlib.metadata 优先读它）。
     pkg_info = EGG_INFO / "PKG-INFO"
@@ -112,6 +121,23 @@ def _check_egg_info(project: dict) -> bool:
         print(f"  MISMATCH  egg-info 版本 {version} != pyproject {project['version']}")
         return False
     print(f"  OK        egg-info 版本 = {project['version']}")
+
+    # 2026-12-21 事故根因：旧 --check 只比版本号，README.md 单独演进后内嵌正文漂移，
+    # CI 与 pre-commit 全绿。PKG-INFO 的 README 正文是从 README.md 派生的，必须逐字节对齐。
+    try:
+        readme_text = README.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        # 与 PKG-INFO 不可读同档：rc=2「没跑成」，不冒充「元数据漂移」。
+        print(f"ERROR: README.md 无法读取（{type(e).__name__}: {e}）", file=sys.stderr)
+        sys.exit(2)
+    embedded = _embedded_readme(text)
+    if embedded is None:
+        print("  MISMATCH  egg-info/PKG-INFO 无内嵌 README 正文（须用 sync_metadata.py 重建）")
+        return False
+    if embedded.replace("\r\n", "\n") != readme_text.replace("\r\n", "\n"):
+        print("  MISMATCH  egg-info 内嵌 README 与 README.md 不一致（须跑 python scripts/sync_metadata.py 重建）")
+        return False
+    print("  OK        egg-info 内嵌 README 与 README.md 一致")
     return True
 
 

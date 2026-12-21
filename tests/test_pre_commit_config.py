@@ -30,6 +30,7 @@ REPO_LEVEL_GATE_SCRIPTS: tuple[str, ...] = (
     "scripts/check_version.py",
     "scripts/check_runtime_pins.py",
     "scripts/check_skill_agents_consistency.py",
+    "scripts/sync_metadata.py",
 )
 
 

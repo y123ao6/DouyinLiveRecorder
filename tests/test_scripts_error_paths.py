@@ -213,6 +213,35 @@ class TestSyncMetadataUvDegradation:
         assert fake.calls[0][0] == "run"
         assert fake.calls[-1] == ("call", fake.egg_calls()[0])
 
+    def test_check_detects_embedded_readme_drift(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        # 2026-12-21 事故回归锁：旧 --check 只看版本号，README.md 单独改了 3 处而 PKG-INFO
+        # 内嵌正文没跟上，CI 与 pre-commit 全绿。现在内嵌正文漂移必须判 rc=1。
+        _write_consistent_metadata(monkeypatch, tmp_path)
+        pkg_info = sync_metadata.EGG_INFO / "PKG-INFO"
+        original = pkg_info.read_text(encoding="utf-8")
+        assert "fixture body" in original
+        _ = pkg_info.write_text(original.replace("fixture body", "fixture body DRIFT"), encoding="utf-8")
+        monkeypatch.setattr(sys, "argv", ["sync_metadata.py", "--check"])
+        with pytest.raises(SystemExit) as drift:
+            sync_metadata.main()
+        assert cast(int, drift.value.code) == 1
+
+        # 变异还原：正文改回后必须回到 0（证明红来自正文漂移，而非 fixture 本身有别的错）。
+        _ = pkg_info.write_text(original, encoding="utf-8")
+        with pytest.raises(SystemExit) as restored:
+            sync_metadata.main()
+        assert cast(int, restored.value.code) == 0
+
+    def test_check_detects_missing_embedded_readme(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        # fail-closed：PKG-INFO 没有内嵌正文（生成器没产出 README 段）也不能静默放过。
+        _write_consistent_metadata(monkeypatch, tmp_path)
+        pkg_info = sync_metadata.EGG_INFO / "PKG-INFO"
+        _ = pkg_info.write_text("Metadata-Version: 2.4\nVersion: 9.9.9\n", encoding="utf-8")
+        monkeypatch.setattr(sys, "argv", ["sync_metadata.py", "--check"])
+        with pytest.raises(SystemExit) as drift:
+            sync_metadata.main()
+        assert cast(int, drift.value.code) == 1
+
     def test_check_path_spawns_no_subprocess(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         # --check 是 CI static job 的门禁：纯读三张文件，**绝不允许**调 subprocess / 联网。
         # 本用例把子进程入口全换成 tripwire，任何一次调用都会当场红（M-32① 的修复把 which
@@ -281,8 +310,14 @@ def _write_consistent_metadata(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
     )
     egg_info = tmp_path / "DouyinLiveRecorder.egg-info"
     egg_info.mkdir()
+    # 内嵌 README 一致性检测需要一份 README 源；fixture 里造最小形态并 monkeypatch 常量，
+    # 使判定完全由 tmp_path 决定（与仓库当前 README.md / PKG-INFO 真实状态无关）。
+    readme = tmp_path / "README.md"
+    _ = readme.write_text("# Probe\n\nfixture body\n", encoding="utf-8")
+    monkeypatch.setattr(sync_metadata, "README", readme)
     _ = (egg_info / "PKG-INFO").write_text(
-        "Metadata-Version: 2.4\nName: DouyinLiveRecorder\nVersion: 9.9.9\n", encoding="utf-8"
+        "Metadata-Version: 2.4\nName: DouyinLiveRecorder\nVersion: 9.9.9\n\n# Probe\n\nfixture body\n",
+        encoding="utf-8",
     )
     monkeypatch.setattr(sync_metadata, "PYPROJECT", pyproject)
     monkeypatch.setattr(sync_metadata, "UV_LOCK", uv_lock)

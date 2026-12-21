@@ -950,7 +950,7 @@ Directly edit the `web_password` item in `config/config.ini`; after changing it,
 
 ## 📄 License
 
-This project is open-sourced under the [MIT License](LICENSE). Stars and Forks are welcome!
+This project is open-sourced under the [MITNC-1.0 License](LICENSE). Stars and Forks are welcome!
 
 ## ⏳ Changelog
 
