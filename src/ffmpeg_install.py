@@ -439,7 +439,6 @@ def _win_startup_info() -> object | None:
 #   用户只剩一行 logger.error 和「请手动安装 ffmpeg」（MID-59「自动安装永久死路」）。按构建标识（响应
 #   头 Last-Modified / ETag / Content-Length 的摘要）命名后，「版本轮转」表现为「为新构建记录新基准」、
 #   「同一构建内容变了」仍是硬失败——篡改检测强度不降。
-#   [历史注] 旧失败链的蓝奏云兜底已删除（见模块头「Windows 下载源现状」），链尾现为「官方源拒绝 → 直接只剩手动安装」。
 #
 # 防护强度边界（勿据此高估）：
 #   1) 不能消除 CDN 投毒（首次下载始终是 trust-on-first-use），只阻断「已缓存 zip 被静默替换」这条

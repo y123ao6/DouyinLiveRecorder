@@ -622,10 +622,6 @@ def read_ini_value(file_path: str | Path, section: str, key: str) -> str | None:
     return None
 
 
-# [历史注] 兼容别名 `read_config_value = read_ini_value`（三参路径形态）已删除：全仓零调用点
-# （main.py 的 100+ 处同名调用全部指向 src.config_io）。`utils.read_ini_value` 是唯一入口。
-
-
 # ── 原子写的可注入落盘原语（测试缝）─────────────────────
 # 要求「fsync 必须先于 os.replace」成为可断言的不变量，但用例不能 patch stdlib `os` 模块本体
 # （全进程生效，会波及 loguru enqueue 线程与 harness 守护线程）。经这两个模块级名字调用后，测试

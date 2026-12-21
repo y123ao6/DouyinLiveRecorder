@@ -7,10 +7,11 @@
 
 | 命令 | 用途 |
 | --- | --- |
-| `python scripts/check_annotations.py` | 规范检查（禁 docstring、密度阈值、模块头） |
+| `python scripts/check_annotations.py` | 规范检查（禁 docstring、模块头；密度只统计不判红） |
 | `python scripts/check_annotations.py --snapshot DIR` | 建立基线快照 |
 | `python scripts/check_annotations.py --baseline DIR` | 与基线比对，证明「只改了注释、未改逻辑」 |
-| `python scripts/check_annotations.py --min-density N` | 自定义密度阈值（默认 13.0） |
+
+> 密度口径（2026-12-21 用户决定）：13% 强制下限已取消，`--min-density` 参数随之移除；工具仍打印每文件与平均密度供参考，低密度不再计入违规。
 
 ## 等价性校验
 

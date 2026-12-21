@@ -402,8 +402,6 @@ def _looks_like_html(response: requests.Response) -> bool:
 # ("ok" | "challenge" | "http-error", response-or-None)——换源靠这个**字符串状态**驱动。用
 # bytes=0-0 而非 HEAD：HEAD 在 fyhub 上返回 405，与 ffmpeg_install 处理 douyinliving CDN 的 405
 # 同源——Range GET 才是可靠的探测手段。
-#   [历史注] ChallengePageError 已删除：改为字符串状态后它全仓零引用，
-#   留着会让读者以为存在「抛挑战页异常换源」这条链路。
 def _probe(url: str) -> tuple[str, requests.Response | None]:
     try:
         response = requests.get(

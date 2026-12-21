@@ -5,7 +5,8 @@
 # 三种模式，对应两类互不相干的用途：
 #
 #   1) 规范检查（默认，无需基线）：本仓注释约定的机检面——不得有 docstring、
-#      注释密度不低于阈值（默认 13%）、每个模块前 30 行内要有模块头注释。
+#      每个模块前 30 行内要有模块头注释。注释密度只统计输出、**不设下限**
+#      （2026-12-21 用户决定取消 13% 强制限制），不作为判红依据。
 #      约定本体见 AGENTS.md「注释约定」，这里只负责「违规即红」。
 #
 #   2) 基线快照（--snapshot DIR）：把待比对文件原样复制进 DIR，供模式 3 当基线。
@@ -31,7 +32,6 @@
 #
 # 用法示例：
 #   python scripts/check_annotations.py                       # 规范检查
-#   python scripts/check_annotations.py --min-density 15       # 收紧密度阈值
 #   python scripts/check_annotations.py --snapshot  /tmp/base   # 建基线
 #   python scripts/check_annotations.py --baseline  /tmp/base   # 等价性校验
 #
@@ -49,9 +49,8 @@ import sys
 import tokenize
 from pathlib import Path
 
-# 默认注释密度下限（百分比）。该阈值与本项目既有高质量文件的密度对齐：
-# src/stream_select.py 约 35%、src/scheduler.py 约 22%，多数文件在 13%~20% 区间。
-DEFAULT_MIN_DENSITY = 13.0
+# 注释密度仅供参考统计：2026-12-21 起取消 13% 强制下限（用户决定），本工具不再据此判红。
+# 保留 comment_density() 是因为规范检查的收尾统计与等价性校验都要打「改前/改后平均密度」。
 
 # 模块头注释的判定范围：文件前 N 行内必须出现注释，否则视为缺模块头
 MODULE_HEADER_SCAN_LINES = 30
@@ -339,7 +338,7 @@ def code_signature(path: Path, src: str) -> object:
     return src
 
 
-def check_conventions(root: Path, min_density: float) -> int:
+def check_conventions(root: Path) -> int:
     # 模式一：规范检查（无需基线）。返回违规数
     problems: list[str] = []
     stats: list[tuple[str, float]] = []
@@ -363,12 +362,11 @@ def check_conventions(root: Path, min_density: float) -> int:
         for item in find_docstrings(src):
             problems.append(f"[docstring] {rel}: 存在{item}（AGENTS.md 要求注释统一用 #）")
 
-        # 前端文件用 Python 的 tokenize 统计不准，故密度检查只对 Python 生效
+        # 前端文件用 Python 的 tokenize 统计不准，故密度只对 Python 统计；此处只记录读数，
+        # 不参与判定（密度下限已于 2026-12-21 取消）
         if path.suffix == ".py":
             density = comment_density(src)
             stats.append((rel, density))
-            if density < min_density:
-                problems.append(f"[密度] {rel}: {density:.1f}% 低于阈值 {min_density:.1f}%")
             if not has_module_header(src):
                 problems.append(f"[模块头] {rel}: 前 {MODULE_HEADER_SCAN_LINES} 行内无说明注释")
 
@@ -386,7 +384,7 @@ def check_conventions(root: Path, min_density: float) -> int:
         problems.append(f"[悬空符号] {item}")
 
     print("=" * 78)
-    print(f"注释规范检查（阈值 {min_density:.1f}%）—— 共扫描 {len(stats)} 个 Python 文件")
+    print(f"注释规范检查（密度仅统计、不设下限）—— 共扫描 {len(stats)} 个 Python 文件")
     print(f"符号可达性检查—— 共扫描 {scanned} 个 Python 文件，悬空引用 {len(dangling)} 处")
     print("=" * 78)
     if problems:
@@ -583,7 +581,6 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent, help="项目根目录")
-    parser.add_argument("--min-density", type=float, default=DEFAULT_MIN_DENSITY, help="注释密度下限（百分比）")
     parser.add_argument("--snapshot", type=Path, default=None, help="建立基线快照到指定目录")
     parser.add_argument("--baseline", type=Path, default=None, help="与指定基线目录做等价性校验")
     args = parser.parse_args()
@@ -593,7 +590,7 @@ def main() -> int:
         return take_snapshot(root, args.snapshot.resolve())
     if args.baseline is not None:
         return check_equivalence(root, args.baseline.resolve())
-    return 1 if check_conventions(root, args.min_density) > 0 else 0
+    return 1 if check_conventions(root) > 0 else 0
 
 
 if __name__ == "__main__":

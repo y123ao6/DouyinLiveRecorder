@@ -81,14 +81,14 @@ BLOAT_EXCLUDES: tuple[str, ...] = (
     # ImportError，缺失只在真调用时报错，不会在导入期炸。
     "PIL._avif",  # 7.52MB：Pillow 12 自带 libavif，是产物内最大的单个非解释器文件
     "PIL._imagingft",  # 2.07MB：FreeType；全仓无 ImageFont / truetype 调用点
-    "PIL._webp",  # 0.40MB
-    "PIL._imagingcms",  # 0.26MB
-    "PIL._imagingmath",  # 0.02MB
+    "PIL._webp",
+    "PIL._imagingcms",
+    "PIL._imagingmath",
     # uvicorn 的可选实现依赖：web.py 用 uvicorn.Server(uvicorn.Config(...))，http/loop/ws 三项均为
     # 默认 "auto"，其内部就是「try 可选实现 except ImportError 回退」（httptools→h11、uvloop→asyncio、
     # wsproto→websockets）；watchfiles 仅 --reload 用，冻结产物从不 reload。故排除只影响本仓没有的用法。
-    "httptools",  # 0.17MB
-    "watchfiles",  # 0.61MB
+    "httptools",
+    "watchfiles",
     "uvloop",  # 仅 POSIX 安装；Windows 无此包，写明以免将来换平台构建时漏排
     "zuvloop",
     "wsproto",

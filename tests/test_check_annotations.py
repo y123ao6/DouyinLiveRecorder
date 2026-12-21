@@ -54,8 +54,44 @@ def test_empty_scan_scope_is_rc2_not_silent_pass(tmp_path: Path) -> None:
     # 可复核判据：--root 指向不存在的目录时 check_conventions 抛 SystemExit(2)。
     # CODE_REVIEW_2026-11-04 M-11 修复前的实测值是「RETURN=0」。
     with pytest.raises(SystemExit) as excinfo:
-        check_annotations.check_conventions(tmp_path / "does-not-exist", 13.0)
+        check_annotations.check_conventions(tmp_path / "does-not-exist")
     assert excinfo.value.code == 2
+
+
+def test_low_density_file_is_not_a_violation(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # 回归锁（2026-12-21 用户决定取消 13% 密度下限）：低密度文件只进统计、不得计入违规，
+    # 否则「删注释即判红」会重新出现。判据取 rc 语义而非文案：check_conventions 返回 0。
+    # 样本密度远低于旧下限（1 行注释 / ~20 行代码 ≈ 5%），且模块头齐备，只让密度一项可疑。
+    _write(
+        tmp_path,
+        "pkg/sparse.py",
+        """\
+        # 缺省值集中定义
+        A = 1
+        B = 2
+        C = 3
+        D = 4
+        E = 5
+        F = 6
+        G = 7
+        H = 8
+        I = 9
+        J = 10
+        K = 11
+        L = 12
+        M = 13
+        N = 14
+        O = 15
+        P = 16
+        Q = 17
+        R = 18
+        S = 19
+        T = 20
+        """,
+    )
+    assert check_annotations.comment_density((tmp_path / "pkg" / "sparse.py").read_text(encoding="utf-8")) < 13.0
+    assert check_annotations.check_conventions(tmp_path) == 0
+    assert "[密度]" not in capsys.readouterr().out
 
 
 def test_empty_equivalence_union_is_rc2(tmp_path: Path) -> None:

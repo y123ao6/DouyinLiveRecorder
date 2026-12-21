@@ -107,7 +107,7 @@ def _outbound_target_reason(url: str, proxy_addr: str | None) -> str | None:
 async def _ensure_douyin_ttwid(proxy_addr: str | None = None) -> str:
     # 委托给共享 ttwid.py 模块（带 threading.Lock 跨线程去重），
     # 解决多线程并发时重复拉取 ttwid 触发风控的问题。
-    # 本模块不另设 ttwid 镜像：唯一缓存就是 ttwid.py 内的同名变量（L-03 已删除此处的僵尸镜像）。
+    # 本模块不另设 ttwid 镜像：唯一缓存就是 ttwid.py 内的同名变量。
     result = await _shared_get_ttwid(proxy_addr)
     return result
 
@@ -350,9 +350,6 @@ async def get_unique_id(url: str, proxy_addr: str | None = None, headers: dict[s
         # L-07：同 get_sec_user_id——异常文本过码后再包装
         raise RuntimeError(f"An error occurred: {utils.mask_credentials(str(e))}") from e
 
-
-# get_live_room_id 已删除：全仓无生产调用点（web_rid 由 spider.get_douyin_stream_url 的
-# webcast/room/web/enter 接口直接返回），且键缺失分支与 -> str 注解矛盾。
 
 if __name__ == "__main__":
     import asyncio

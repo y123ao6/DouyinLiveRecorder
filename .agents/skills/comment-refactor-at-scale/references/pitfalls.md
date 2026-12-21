@@ -92,8 +92,11 @@ command that found it. Repo-specific instances are labelled; the mechanism gener
   filler — brought it back. Files already below ~16% are rewrite-only; deleting lines cannot raise
   their density. Twelve other files sat at 13.12%–13.87%, within one point of the 13.0% floor, so
   every one of them was rewrite-only.
-- **Detection**: the compare command prints before→after density per file; run the density check
-  with its `--min-density` option to see the margin instead of guessing.
+- **Detection**: the compare command prints before→after density per file. Note (2026-12-21): the
+  DouyinLiveRecorder 13% per-file floor and the tool's `--min-density` option were removed at the
+  user's request, so on current main a low-density file is reported as a statistic only — do not
+  invent filler to chase a floor that no longer exists. On older revisions, use `--min-density` to
+  see the margin instead of guessing.
 - **Handling**: restore a load-bearing comment (rationale, invariant, anchor) rather than adding
   filler; if the file legitimately deserves a lower density, that is a policy change for the user
   to approve, not part of this task.

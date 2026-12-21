@@ -1707,6 +1707,8 @@ python scripts/smoke_test.py -c scripts/smoke_web.json -r smoke_report.html -f h
 > **本节索引**：以下条目的逐字正文已于 2026-10-31 迁入 [归档卷](docs/changelog/code-wiki-history-zh.md) 的「迁入：当前发布周期」一节；本节仅保留标题索引，按标题原文可在归档卷检索。
 >
 
+### v4.9.0 (2026-12-21) — 全仓注释审计（263 文件 / 28,526 行注释）：删除 3 处纯历史注、2 处重复块与 9 处墓碑注释（`error_threshold` / `timestamp_ms` / `read_config_value` 别名 / `_URL_VALUE_RE` / `get_live_room_id` / `ChallengePageError` / 蓝奏云兜底链尾 / node_install 两处「此处原有」）及 `build_exe.py` 5 处体积标注；取消 13% 注释密度强制下限（`--min-density` 移除、密度改纯统计，新增「低密度不判红」回归锁）；AGENTS「修改注释只增不改」改为「得到许可后可删改」，正文见 [归档卷](docs/changelog/code-wiki-history-zh.md)
+
 ### v4.9.0 (2026-12-20) — 按可行性报告落地 P1/P2/P3 三项 Rust 下沉：`_tars` 高层解码 `decode_hy_push`（单导出不暴露游标类）、SSRF aton 纯算术子集 `ipv4_from_aton`（stream_select / web_config 收敛为一份）、`_xbogus` 的 RC4 + 自定义 base64；4 个新导出 + `.pyi` 同步，差分锁 1825 条、变异验证×3、真机 URL 验证（虎牙弹幕 WSS / HLS 探针 / 抖音解析），正文见 [归档卷](docs/changelog/code-wiki-history-zh.md)
 
 ### v4.9.0 (2026-12-12) — 持续监控列表随直播间状态动态维护：新增 `monitor_url_set` / `recording_url_set` 与录制开始/结束钩子，已开播且已开始录制的房间移出监控、关播后加回并由主循环重新拉起，`monitoring` 改由列表长度派生；新增 16 条回归锁、12 条并发专项用例与 4 轮真机验证，正文见 [归档卷](docs/changelog/code-wiki-history-zh.md)
