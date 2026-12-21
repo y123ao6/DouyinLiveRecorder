@@ -31,8 +31,7 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) "
     + "Chrome/141.0.0.0 Mobile Safari/537.36",
     "Accept-Language": "zh-CN,zh;q=0.8,zh-TW;q=0.7,zh-HK;q=0.5,en-US;q=0.3,en;q=0.2",
-    # [历史注] 原硬编码的 s_v_web_id（抖音访客校验 ID）系过期凭据，已移除；
-    # 访问页面时服务器会重新下发该 Cookie，留空即可。
+    # Cookie 留空：访问页面时服务器会重新下发该 Cookie（原硬编码的 s_v_web_id 属过期凭据，已移除）。
     "Cookie": "",
 }
 
@@ -108,8 +107,7 @@ def _outbound_target_reason(url: str, proxy_addr: str | None) -> str | None:
 async def _ensure_douyin_ttwid(proxy_addr: str | None = None) -> str:
     # 委托给共享 ttwid.py 模块（带 threading.Lock 跨线程去重），
     # 解决多线程并发时重复拉取 ttwid 触发风控的问题。
-    # [2026-10-30 L-03] 本模块的 _cached_ttwid 镜像变量已删除：全仓无任何读取点（ttwid.py 自己的
-    # 同名镜像才是真缓存），「兼容旧引用」的原注释为失实陈述。
+    # 本模块不另设 ttwid 镜像：唯一缓存就是 ttwid.py 内的同名变量。
     result = await _shared_get_ttwid(proxy_addr)
     return result
 
@@ -269,8 +267,7 @@ async def get_unique_id(url: str, proxy_addr: str | None = None, headers: dict[s
         # follow_redirects=True 的跳转落点必须逐跳复检。
         from .async_http import _build_hop_guard
 
-        # trust_env=False + 显式环境代理（httpx 0.28.1 隐式路径遇 NO_PROXY 方括号 IPv6 即崩）；
-        # 钩子拿有效代理，「是否经代理」判定口径与传输一致。
+        # trust_env=False + 显式环境代理，钩子拿有效代理（形态与理由同 get_sec_user_id）
         effective_proxy = proxy_addr or resolve_environment_proxy()
         async with httpx.AsyncClient(
             proxy=effective_proxy,
@@ -353,9 +350,6 @@ async def get_unique_id(url: str, proxy_addr: str | None = None, headers: dict[s
         # L-07：同 get_sec_user_id——异常文本过码后再包装
         raise RuntimeError(f"An error occurred: {utils.mask_credentials(str(e))}") from e
 
-
-# get_live_room_id 已删除：全仓无生产调用点（web_rid 由 spider.get_douyin_stream_url 的
-# webcast/room/web/enter 接口直接返回），且键缺失分支与 -> str 注解矛盾。
 
 if __name__ == "__main__":
     import asyncio

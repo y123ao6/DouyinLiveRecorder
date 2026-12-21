@@ -1,7 +1,7 @@
 # CODE_WIKI 更新日志归档（简体中文卷）
 
 > 本卷由 `CODE_WIKI.md` 的「更新日志」于 2026-09-28 整卷迁出，条目正文逐字保留；根文档保留当前发布周期的标题索引与版本概要 + 本卷指针。
-> 收录 193 条历史条目（2026-05-17 ~ 2026-10-01：2026-09-28 整卷迁出的 164 条 + 2026-10-18 滚动迁入的 29 条）；2026-10-31 增补当前发布周期 63 条（v4.6.0 / v4.5.0-dev，见「迁入：当前发布周期」），另新增 2 条（AGENTS.md 对账、四份根文档同步与滚动归档），本卷合计 268 条（2026-11-01 增补 brotli 下限抬升 1 条 + CI Linux 平台敏感用例修复 1 条 + 发布目录凭据校验误报修复 1 条 + setuptools 构建下限抬升 1 条 + node v26.13.0 重钉 1 条 + 发布路径钉定动态化 1 条 + ffmpeg 判据动态化 1 条 + 发布构建 Linux GUI 冒烟补装 Qt 运行库 1 条；2026-12-06 增补 node v26.14.0 / ffmpeg 9.1 重钉与发布钥匙集合 1 条 + 上游漂移自动跟进 1 条）。
+> 收录 193 条历史条目（2026-05-17 ~ 2026-10-01：2026-09-28 整卷迁出的 164 条 + 2026-10-18 滚动迁入的 29 条）；2026-10-31 增补当前发布周期 63 条（v4.6.0 / v4.5.0-dev，见「迁入：当前发布周期」），另新增 2 条（AGENTS.md 对账、四份根文档同步与滚动归档），本卷合计 269 条（2026-11-01 增补 brotli 下限抬升 1 条 + CI Linux 平台敏感用例修复 1 条 + 发布目录凭据校验误报修复 1 条 + setuptools 构建下限抬升 1 条 + node v26.13.0 重钉 1 条 + 发布路径钉定动态化 1 条 + ffmpeg 判据动态化 1 条 + 发布构建 Linux GUI 冒烟补装 Qt 运行库 1 条；2026-12-06 增补 node v26.14.0 / ffmpeg 9.1 重钉与发布钥匙集合 1 条 + 上游漂移自动跟进 1 条；2026-12-21 增补全仓注释审计、墓碑清理与注释密度强制下限取消 1 条）。
 > 回补口径：上一轮文档粗剪脚本把部分句子截成行尾 `…` 的半句，本卷按 `.workbuddy/docold`（2026-09-25 基线）对残句做**逐行前缀匹配**回补，共回补 659 行（唯一匹配失败 136 行、有歧义 0 行保持原样）。
 > 刻意**不做**的事：不复活历史上被有意删除的条目，不回填已外迁到 `docs/agent-reference/changelog-file-inventories.md` 的文件清单块——整块回填会撤销那些有意的整理，故只补残句。
 > 归档卷不参与镜像构建产物，运行时不读取；根文档入口：[CODE_WIKI.md](../../CODE_WIKI.md)。
@@ -10,6 +10,7 @@
 
 | 版本条目 | 日期 |
 | --- | --- |
+| v4.9.0 (2026-12-21) — 全仓注释审计（263 文件 / 28,526 行注释）：删除 3 处纯历史注与 2 处重复块、9 处墓碑注释（含 `main.py` `error_threshold`、`base.py` `timestamp_ms`、`utils.py` `read_config_value` 别名、`web_config.py` `_URL_VALUE_RE`、`room.py` `get_live_room_id`、node_install 两处「此处原有」）与 `build_exe.py` 5 处体积标注；取消 13% 注释密度强制下限（`--min-density` 参数移除，密度改纯统计）；AGENTS「修改注释只增不改」改为「得到许可后可删改」 | 2026-12-21 |
 | v4.9.0 (2026-12-20) — 按可行性报告落地 P1/P2/P3 三项 Rust 下沉：`_tars` 高层解码 `decode_hy_push`、SSRF aton 纯算术子集 `ipv4_from_aton`（两模块收敛为一份）、`_xbogus` 的 RC4 + 自定义 base64；4 个新导出 + `.pyi` 同步，差分锁 1825 条、变异验证×3、真机 URL 验证（虎牙弹幕 WSS / HLS 探针 / 抖音解析） | 2026-12-20 |
 | v4.9.0 (2026-12-12) — 持续监控列表随直播间状态动态维护：新增 `monitor_url_set` / `recording_url_set` 与录制开始/结束钩子，录制中移出监控、关播加回并由主循环重新拉起；主循环每轮对账、`monitoring` 由列表长度派生；新增 16 条回归锁 + 12 条并发专项用例 + 4 轮真机验证 | 2026-12-12 |
 | v4.9.0 (2026-12-08) — CI 发布/打包 job 的 `.[build]` 安装加自证：两处安装步注释写明「不退回裸 `pip install .`」，各增 `python -m maturin --version` 步；新增 `tests/test_ci_build_extra.py` 4 条锁（版本区间同源 / 显式安装 / 自证步 / 禁裸安装，变异验证×1） | 2026-12-08 |
@@ -199,6 +200,16 @@
 | v4.0.8-dev (2026-05-17) | 2026-05-17 |
 
 ## 归档条目
+
+### v4.9.0 (2026-12-21) — 全仓注释审计：删除纯历史注 / 重复块 / 墓碑注释，取消 13% 注释密度强制下限，AGENTS「修改注释只增不改」改为「得到许可后可删改」
+
+- **触发**：用户要求扫描工作空间全部代码文件、只精简「确定不影响构建/运行/工具解析/生成结果」的非执行注释，并对无法判断者保留原文列入人工确认；随后用户逐条裁定待确认项（删墓碑、删体积标注、取消密度下限、补本日志、改 AGENTS 措辞）。
+- **审计读数（机检，可复跑）**：263 个含注释文件（262 个 `.py` + `rust/src/lib.rs` + `web/*.js`）共 28,526 行注释；Python 平均密度 23.7%（最低 13.2%，为 `tests/test_ttwid.py`）；注释主语言为简体中文（`src/spider.py` 0.99、`main.py` 0.98、Rust 179/179 行），术语（选源 / 探针 / 校验 / B站）与 `[历史注]`、评审编号标签（M-/L-/R-/S-/WD-/MIN-）本身已成体系；悬空符号 0 处；注释内 `tests/…::符号` 引用 8 处疑似失效经逐个核对全为常量/示例路径误报，实际 0 处。
+- **第一轮改动（纯注释，零逻辑）**：删除 3 处纯历史注（`scheduler.py` 的「min 只括住 scaled 一支」、`recorder_status.py` 的「旧实现在本行无锁读一次」、`ffmpeg_master_download.py` 的 `_PROBE_TIMEOUT` 原值 20 叙事）与 2 处重复块（`room.py` 的 trust_env 说明、`ffmpeg_install.py` 的 `[行为变更]` 段收敛）；4 处历史叙述改写为现状描述（`utils.py` 的 JS 哈希重算口径、`ffmpeg_master_download.py` 的 TOFU 口径、`scripts/check_annotations.py` 的 S-13、`build_exe.py` 的 fingerprint 字段）。
+- **第二轮：墓碑清理（用户裁定）**：删除 `main.py` 的 `error_threshold`、`src/base.py` 的 `timestamp_ms`、`src/utils.py` 的 `read_config_value` 别名、`src/web_config.py` 的 `_URL_VALUE_RE`、`src/room.py` 的 `get_live_room_id`、`src/ffmpeg_master_download.py` 的 `ChallengePageError`、`src/ffmpeg_install.py` 的蓝奏云兜底链尾、`src/node_install.py` 两处「此处原有」共 9 处；`src/room.py` 的 ttwid 镜像注去掉 L-03 括注；`build_exe.py` 排除表 5 处纯体积标注（`# 0.40MB` 等）删除，保留带理由的 `# 7.52MB: …` / `# 2.07MB: …`。
+- **门禁口径变更（用户决定，同日生效）**：`scripts/check_annotations.py` 取消 13% 注释密度强制下限——删 `DEFAULT_MIN_DENSITY`、`--min-density`、`[密度]` 违规项与 `check_conventions()` 的 `min_density` 参数，密度降级为纯统计输出（仍打印最低 5 个文件与平均值）。配套改动：`tests/test_check_annotations.py` 调用点同步 + 新增「低密度文件不判红」回归锁；`dlr-dev-playbook/references/annotation-tools.md` 命令表、`comment-refactor-at-scale/references/pitfalls.md` 检测段同步；`AGENTS.md` 注释约定「修改注释只增不改」改为「修改注释得到许可后可删改」。
+- **验证**：`scripts/check_annotations.py --baseline` 全量比对（除本轮授权的 `scripts/check_annotations.py` 与 `tests/test_check_annotations.py` 两个逻辑变更文件外全部等价）；逐文件 token 比对（剔除 `COMMENT`/`NL`）证明 9 个纯注释文件代码 token 完全一致；`ruff format --check .`（252 files already formatted）+ `ruff check --select E9,F821,F811,I .` 全绿；`check_annotations.py` 规范检查（docstring / 模块头 / 悬空符号）全绿。DoD#2：不涉录制链路 / 选源 / ffmpeg 参数 / 平台解析，`SKIP`（无真机回路可跑）。
+- **未跑与交回**：本沙箱无项目 venv，镜像源缺 `exejs>=1.0.1`（仅 0.0.6，`src/utils.py` 导入期即 `AttributeError`），`tests/conftest.py` 在 configure 阶段中断，全量 `pytest` / `ty check` / `mypy` 未执行——请在项目 venv（Python 3.14 + `requirements.txt`）内复跑，重点覆盖 `tests/test_check_annotations.py`。
 
 ### v4.7.0 (2026-11-01) — 发布构建 Linux GUI 冒烟缺装 Qt 运行库：smoke:gui 两平台同挂「零输出 + 退出码 1」，Linux 安装步镜像 ci.yml 清单并补两缺口
 

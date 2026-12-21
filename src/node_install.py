@@ -426,9 +426,6 @@ def install_nodejs_centos() -> bool:
             return False
 
     except Exception as e:
-        # [历史注] 此处原有 locals().get("zip_file_path") 的 zip 清理段——本函数走 yum、作用域内
-        # 根本没有 zip_file_path，属死代码；半份文件清理已移回真正写 zip 的
-        # install_nodejs_windows 的 except。
         logger.error(i18n.tr("type: {type_name}, Node.js installation failed {e}", type_name=type(e).__name__, e=e))
         return False
 
@@ -463,7 +460,7 @@ def install_nodejs_mac() -> bool:
         else:
             logger.error("Node.js installation failed")
             return False
-    # [历史注] 此处原有 except subprocess.CalledProcessError 不可达：run 未传 check=True 永不抛该异常。
+    # subprocess.run 未传 check=True，失败不抛异常，故只需兜住 Exception 并转成 False
     except Exception as e:
         logger.error(i18n.tr("An unexpected error occurred: {e}", e=e))
         return False

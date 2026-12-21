@@ -23,7 +23,6 @@ class DanmakuMessageType(Enum):
 
 # 单条弹幕消息载体（对标 dart LiveMessage）：data 是平台原始数据（如在线人数），color 是显示颜色。
 # 消息不带时间戳：SRT 时间轴由采集侧在收到时单独取 monotonic，不依赖本类。
-# [历史注] 原 timestamp_ms 字段全仓无写入无读取，已删除。
 @dataclass
 class DanmakuMessage:
     type: DanmakuMessageType

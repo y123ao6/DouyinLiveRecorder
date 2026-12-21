@@ -439,7 +439,6 @@ def _win_startup_info() -> object | None:
 #   用户只剩一行 logger.error 和「请手动安装 ffmpeg」（MID-59「自动安装永久死路」）。按构建标识（响应
 #   头 Last-Modified / ETag / Content-Length 的摘要）命名后，「版本轮转」表现为「为新构建记录新基准」、
 #   「同一构建内容变了」仍是硬失败——篡改检测强度不降。
-#   [历史注] 旧失败链的蓝奏云兜底已删除（见模块头「Windows 下载源现状」），链尾现为「官方源拒绝 → 直接只剩手动安装」。
 #
 # 防护强度边界（勿据此高估）：
 #   1) 不能消除 CDN 投毒（首次下载始终是 trust-on-first-use），只阻断「已缓存 zip 被静默替换」这条
@@ -1019,11 +1018,10 @@ def install_ffmpeg_linux() -> bool:
         # 末尾的直下兜底，与该处自述的顺序判据正相反。is_RHS 的语义就是「还要不要试 apt」，异常轮同样属
         # 「没装上」。代价可控：RHEL 系上 apt 本就不存在，只会多一条「apt command not found」的既有 error
         # 日志。
-        # [行为变更] tests/test_ffmpeg_install.py::TestLinuxExtraBranches::test_yum_probe_crash_keeps_rhs_semantics
-        # 曾把「apt 不被触达」当既有语义钉住（锁的是本条要修的缺陷本身），已随 L-14 改判为「yum 抛错后必须
-        # 仍试 apt」。副作用：改完后走到 `if not is_RHS:` 时该标志恒为 False（yum 成功那一支已 return），守卫
+        # 副作用：本分支之后走到 `if not is_RHS:` 时该标志恒为 False（yum 成功那一支已 return），守卫
         # 成为形式上的恒真判断——刻意保留而不删，它仍是「两条包管理器路径」这一结构的落点。
-        # 回归锁：tests/test_ffmpeg_install.py::TestLinuxExtraBranches::test_yum_probe_crash_still_tries_apt。
+        # 回归锁：tests/test_ffmpeg_install.py::TestLinuxExtraBranches::test_yum_probe_crash_still_tries_apt
+        # （旧用例 ::test_yum_probe_crash_keeps_rhs_semantics 曾把「apt 不被触达」钉为既有语义，已随 L-14 改判）。
         is_RHS = False
 
     # 尝试 apt (Debian/Ubuntu)

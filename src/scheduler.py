@@ -340,7 +340,6 @@ class ConcurrencyScheduler:
         # 封顶必须发生在 max **之后**：只括住 max 的一支时，配置值一旦被填成大于 _max_capacity
         # （错配 / 复制粘贴来的大数）就整体取配置值，声明的安全上限被整个绕过——80 房间瞬间
         # 放开数百并发请求，正是这套调度器要防的形态。
-        # [历史注] 旧写法 min 只括住 scaled 一支，即上述形态。
         target = min(
             self._max_capacity,
             max(configured, (active + self._scale_divisor - 1) // self._scale_divisor),

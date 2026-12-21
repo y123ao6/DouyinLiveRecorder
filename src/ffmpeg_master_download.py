@@ -62,8 +62,7 @@ from src.utils import is_valid_zip, sha256_of_file, unzip_file
 _CONNECT_TIMEOUT = 15
 _READ_TIMEOUT = 30
 # 探测挑战页只需 1 字节，给短超时：探针只判可达性、不取内容，5 秒已远超正常往返（实测毫秒级）。
-# [历史注] 原值 20 与本注释相互矛盾——fyhub 被探成挑战页/超时是**常态**，两候选串行即「无 ffmpeg
-# 的机器首次启动」要多等 40 秒，故 2026-09-23 降到 5（MIN-2267）。
+# 两候选串行时，探针每多 1 秒都直接叠加到「无 ffmpeg 的机器首次启动」的等待上，故维持 5 秒。
 _PROBE_TIMEOUT = 5
 # 连接级失败（DNS/连接重置/读取中断）的重试次数与退避。
 _MAX_RETRIES = 3
@@ -403,8 +402,6 @@ def _looks_like_html(response: requests.Response) -> bool:
 # ("ok" | "challenge" | "http-error", response-or-None)——换源靠这个**字符串状态**驱动。用
 # bytes=0-0 而非 HEAD：HEAD 在 fyhub 上返回 405，与 ffmpeg_install 处理 douyinliving CDN 的 405
 # 同源——Range GET 才是可靠的探测手段。
-#   [历史注] ChallengePageError 已删除：改为字符串状态后它全仓零引用，
-#   留着会让读者以为存在「抛挑战页异常换源」这条链路。
 def _probe(url: str) -> tuple[str, requests.Response | None]:
     try:
         response = requests.get(
@@ -628,9 +625,8 @@ def _tofu_verify_or_record(zip_path: Path, hash_file: Path, source_url: str) -> 
             # (IntegrityError, OSError)，该异常会穿出 → install_ffmpeg_windows（全程无 try）→
             # check_ffmpeg 直达启动流程，把「装不上」升级成「起不来」。归一成 IntegrityError 后走的
             # 就是本分支既有的「删包 + 拒装」路径，并带上「请人工核对或删除 {hash_file} 后重试」指引。
-            # [历史注] 本段曾称与 ffmpeg_install._check_or_record_zip_sha256 同形分支「刻意不同」，
-            # 复核认为该理由对降级分支不成立（官方文档不可达时 TOFU 同样是最后一道）——
-            # 两侧已统一收紧为拒装，不再有口径分叉。
+            # 口径与 ffmpeg_install._check_or_record_zip_sha256 的降级分支一致：两侧统一收紧为拒装，
+            # 不存在「本侧刻意不同」的分叉（官方文档不可达时 TOFU 同样拦不住投毒）。
             # 两处姊妹修法（ffmpeg_linux_download._verify_archive / ffmpeg_install 同名函数）与本条
             # 同批修。需要 as 绑定取 type(e)/e，故按 AGENTS 的 except 约定回退加括号形态。回归锁：
             # tests/test_ffmpeg_install.py::TestMasterBaselineDecodeGuard

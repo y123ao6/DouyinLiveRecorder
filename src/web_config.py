@@ -1104,8 +1104,6 @@ _SENSITIVE_KEY_PATTERN = re.compile(
 # 典型：企业微信/钉钉 webhook（?key= / access_token=）、bark 设备 key、
 # 带账密的代理地址（http://user:pass@host:port）。
 # 黑名单式键名匹配天然滞后于平台命名，值形态检测是第三道兜底。
-# [历史注] 原配套的 _URL_VALUE_RE（scheme 门）已因摘除 scheme 限制而删除，
-# 全仓 grep 实测零 importer（tests/ 亦不引用），判据见 _looks_like_secret_value 内注释
 _SECRET_VALUE_QUERY_RE = re.compile(r"(access[_-]?token|token|key|secret|pwd|passwd|password|auth)=", re.IGNORECASE)
 
 

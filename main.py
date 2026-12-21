@@ -235,7 +235,6 @@ max_request: int = 3  # 同一时间访问网络的线程数（由 main() 读取
 max_request_lock: threading.Lock = threading.Lock()  # 最大请求数的线程锁
 error_window_size: int = 10  # 错误窗口大小
 error_window: deque[int] = deque(maxlen=error_window_size)  # 错误窗口（deque maxlen 自动裁剪，避免无界增长）
-# [历史注] 此处原有的 error_threshold（错误率阈值）全仓零引用：并发压制已由 src/scheduler.ConcurrencyScheduler 接管。
 
 # URL 和配置管理
 url_tuples_list: list[tuple[str, str, str]] = []  # 解析后的 URL 配置项（画质, URL, 主播名）
