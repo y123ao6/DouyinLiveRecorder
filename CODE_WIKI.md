@@ -26,6 +26,7 @@
 - [改动总览（按模块分类，2026-10-29）](#改动总览按模块分类2026-10-29)
 - [改动总览（按模块分类，2026-12-01）](#改动总览按模块分类2026-12-01)
 - [改动总览（按模块分类，2026-12-06）](#改动总览按模块分类2026-12-06)
+- [改动总览（按模块分类，2026-12-21）](#改动总览按模块分类2026-12-21)
 - [更新日志](#更新日志)
 
 ## 文档统计与索引
@@ -1691,6 +1692,82 @@ python scripts/smoke_test.py -c scripts/smoke_web.json -r smoke_report.html -f h
 | 27 | 修改内容 | `uv.lock` | 锁面随 dev 依赖重算：`ruff` / `ty` 入锁，`black` / `isort` 出锁 | 否 | 是（锁定集合变更） |
 | 28 | 修改内容 | `DouyinLiveRecorder.egg-info/requires.txt`、`DouyinLiveRecorder.egg-info/PKG-INFO`、`DouyinLiveRecorder.egg-info/SOURCES.txt` | `[dev]` 节两删两增，元数据与源清单随之重生成 | 否 | 是（生成元数据随 dev 依赖变化） |
 | 29 | 修改内容 | `coverage.json` | 覆盖率快照随本轮重跑刷新 | 否 | 否 |
+
+## 改动总览（按模块分类，2026-12-21）
+
+> 本轮覆盖基线 `002bc34`（2026-12-06，上次按模块总览同步点）至 `cd14e66` 的 20 条提交：`git status` / `git diff`（含未暂存与已暂存）均为空、无未追踪文件，改动全部来自 `git log`。文件变更 89 个（新增 5 / 删除 12 / 修改 72，另含 1 条 R100 重命名 `analysis-rust-substitution-full-module-2026-12-20.md` → `docs/worklog/`）。按功能域归为 8 个模块、32 条，逐条标注改动类型、路径、破坏性与配置/依赖影响。本轮许可证由 MIT 切至 MITNC-1.0（授权范围变更，已标破坏性）；运行时依赖摘除 `PyExecJS`、`build` extra 新增 `maturin`；其余无运行时 API 删除。各模块详细正文与验证读数见 [`docs/changelog/code-wiki-history-zh.md`](docs/changelog/code-wiki-history-zh.md) 的 2026-12-06 至 2026-12-21 条目。
+
+### 模块 1：运行时二进制钉定与供应链验签（`build_exe.py` + `.github/workflows/` + 领域 Skill）
+
+| # | 改动类型 | 文件或模块路径 | 简要改动说明 | 破坏性变更 | 配置项 / 依赖调整 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 新增功能 | `build_exe.py` | 新增 `read_supported_node_majors` / `_node_major` / `_select_node_lts`，Node LTS 选择收紧到 `pyproject.toml` 声明主版本内，上游跨主版本即 fail-closed 终止构建 | 否 | 是（读 `[tool.douyin-live-recorder].node_versions`） |
+| 2 | 修改内容 | `build_exe.py` | GPG 验签单指纹改多指纹集合；`DLR_RUNTIME_SHA256` 注入值优先于在线值（复现逃生门）；钉定表由人工闸口退为离线回退基线 | 否 | 是（验签指纹集合、注入优先级） |
+| 3 | 修改内容 | `build_exe.py` | 重钉 Node v26.14.0 与 FFmpeg 9.1 五平台哈希/签名 URL；windows 滚动别名对应 9.1，linux 取月末标签 `autobuild-2026-11-30` | 否 | 是（哈希与 URL 整对更新） |
+| 4 | 修改内容 | `src/ffmpeg_linux_download.py` | github-monthly 解析器不写死代次，自动选取最高稳定代次资产 | 否 | 否 |
+| 5 | 修改内容 | `.github/workflows/build-release.yml`、`.github/workflows/ci.yml` | 发布链 `--pin-source adopt` 与 `DLR_RUNTIME_SHA256` 透传随新口径同步 | 否 | 是（CI 发布参数） |
+| 6 | 修改内容 | `AGENTS.md`、`.agents/skills/dlr-domain-constraints/SKILL.md`、`.agents/skills/dlr-domain-constraints/references/pin-linux-endpoints.md`、`docs/agent-reference/measured-evidence.md`、`README.md`、`README_EN.md`、`CODE_WIKI.md`、`CODE_WIKI_EN.md`、`pyproject.toml`、`DouyinLiveRecorder.egg-info/PKG-INFO` | 兼容范围与钉定说明同步为「自动跟进上游 + 离线回退基线」口径 | 否 | 是（文档层同步，非新增可配置项） |
+| 7 | 修改内容 | `tests/test_build_exe.py`、`tests/test_ffmpeg_linux_download.py`、`tests/test_runtime_version_compat.py` | 钉定与验签回归锁随新口径更新 | 否 | 否 |
+
+### 模块 2：Rust 加速扩展（`rust/` + `src/_dlr_core.pyi` + 派发头 + 分析报告）
+
+| # | 改动类型 | 文件或模块路径 | 简要改动说明 | 破坏性变更 | 配置项 / 依赖调整 |
+| --- | --- | --- | --- | --- | --- |
+| 8 | 新增功能 | `rust/src/lib.rs`、`src/_dlr_core.pyi`、`src/douyin_live_recorder_core.pdb` | 下沉 decode_hy_push（Tars 高层解码）、ipv4_from_aton（SSRF aton 算术）、_xbogus RC4 + 自定义 base64 三项；扩展导出同步 `.pyi`；新增 PDB 产物 | 否（缺失降级纯 Python，调用点零改动） | 否 |
+| 9 | 修改内容 | `rust/Cargo.toml`、`rust/Cargo.lock` | abi3 改为默认 feature（`default = ["abi3"]`），本机 `cargo test` 走 `--no-default-features` 绕开 Windows `0xc0000139`；发布产物逐字节一致 | 否 | 是（Rust crate feature 组织，非运行时依赖） |
+| 10 | 修改内容 | `src/stream_select.py`、`src/web_config.py`、`src/platforms/_xbogus.py`、`src/platforms/huya.py` | SSRF 同域判定收敛 Rust 派发头并加 ASCII 范围闸；xbogus 与虎牙弹幕解码切扩展路径，异常不静默降级 | 否（等价重构，错误出口保留） | 否 |
+| 11 | 新增功能 | `docs/rust-acceleration/analysis-module-rewrite-candidates.md`、`docs/worklog/analysis-rust-substitution-full-module-2026-12-20.md` | 新增全模块 Rust 替代可行性分析；后者由根目录经 R100 重命名归档到 `docs/worklog/` | 否 | 否 |
+| 12 | 修改内容 | `tests/test_differential_rust_core.py`、`tests/test_stream_select.py`、`tests/test_web_config.py`、`tests/test_tars_frames.py`、`tests/test_huya_tars_simple_list.py`、`tests/test_douyin_signature_encoding.py` | 差分锁扩到三项下沉（1825 条）并补真机 URL 验证 | 否 | 否 |
+
+### 模块 3：平台链接识别与 JS 引擎（`main.py` + `requirements.txt` + `src/spider.py`）
+
+| # | 改动类型 | 文件或模块路径 | 简要改动说明 | 破坏性变更 | 配置项 / 依赖调整 |
+| --- | --- | --- | --- | --- | --- |
+| 13 | 修改内容 | `main.py` | `PLATFORM_HOST` / `OVERSEAS_PLATFORM_HOST` 由子域列举改为祖域裸域，准入改 DNS 标签边界匹配，统一分派口径（修复多站被误判「未知链接」） | 否（修复误判，非 API 变更） | 否 |
+| 14 | 删除项 | `requirements.txt`、`pyproject.toml`、`typings/execjs/*.pyi`（12 个）、`src/spider.py`、`src/room.py`、`tests/test_regression_utils.py`、`tests/test_utils.py` | 摘除 `PyExecJS` 依赖与回退分支，`exejs` 成唯一 JS 引擎；删除其 12 个类型存根；测试桩改防御性覆盖 | 否（缺包即启动期报错，暴露面更早） | 是（运行时依赖 -1：`PyExecJS`） |
+| 15 | 新增功能 | `src/spider.py` | 新增抖音 web/enter 房间键提取（`_extract_room_data_from_html` 旁） | 否 | 否 |
+| 16 | 修改内容 | `tests/test_platform_dispatch.py`、`tests/test_douyin_url_resolution.py` | 平台分派与 URL 解析回归锁随祖域准入更新 | 否 | 否 |
+
+### 模块 4：录制监控与通知（`main.py` + `src/notify.py`）
+
+| # | 改动类型 | 文件或模块路径 | 简要改动说明 | 破坏性变更 | 配置项 / 依赖调整 |
+| --- | --- | --- | --- | --- | --- |
+| 17 | 新增功能 | `main.py`、`src/notify.py` | 持续监控列表随直播间状态动态维护（`monitor_url_set` / `recording_url_set`，`monitoring` 由集合长度派生），新增 `mark_recording_started` / `mark_recording_ended` 录制钩子 | 否 | 否 |
+| 18 | 新增功能 | `tests/test_monitor_url_dynamic.py`、修改 `tests/test_notify.py`、`tests/test_regression_main.py` | 动态监控与录制钩子回归锁 | 否 | 否 |
+
+### 模块 5：构建打包与质量门禁（`pyproject.toml` + `scripts/` + `.pre-commit-config.yaml` + CI）
+
+| # | 改动类型 | 文件或模块路径 | 简要改动说明 | 破坏性变更 | 配置项 / 依赖调整 |
+| --- | --- | --- | --- | --- | --- |
+| 19 | 新增功能 | `pyproject.toml`、`DouyinLiveRecorder.egg-info/requires.txt`、`.github/workflows/build-release.yml`、`.github/workflows/ci.yml`、`.agents/skills/dlr-dev-playbook/references/build-details.md`、`tests/test_ci_build_extra.py` | `maturin>=1.9,<2.0` 纳入 `build` extra，CI 发布/打包 job 加 `maturin --version` 自证；补 Rust 扩展本地构建小节 | 否 | 是（build extra +1：`maturin`） |
+| 20 | 新增功能 | `scripts/sync_metadata.py`、`.pre-commit-config.yaml`、`AGENTS.md`、`tests/test_pre_commit_config.py`、`tests/test_scripts_error_paths.py` | `--check` 增加 PKG-INFO 内嵌 README 正文一致性校验（漂移退 1、缺正文退 1），纳入 AGENTS 门禁块 / pre-commit / ci.yml 三重拦截 | 否 | 是（新增 pre-commit hook `sync-metadata-check`） |
+| 21 | 修改内容 | `DouyinLiveRecorder.egg-info/PKG-INFO` | 内嵌 README 与 `README.md` 逐字节对齐 | 否 | 是（生成元数据随源文件重算） |
+| 22 | 修改内容 | `.github/workflows/ci.yml`、`pyproject.toml`、`AGENTS.md`、`tests/test_runtime_version_compat.py` | ty 门禁从只装 ruff 的 static job 移入依赖完整的 typecheck job；新增 `[tool.ty.environment]` 钉 py3.14/win32 与 `[tool.ty.src]` 排除清单 | 否（消除假红） | 是（新增 ty 配置段） |
+| 23 | 修改内容 | `.gitignore`、`.dockerignore`、`build_exe.py`、`scripts/report_bundle_size.py`、`tests/test_run_gates.py` | 清理 isort 残留（`*.isorted` 忽略项与注释），门禁样本由 isort 换 `ruff format` | 否 | 否 |
+| 24 | 修改内容 | `DouyinLiveRecorder.egg-info/requires.txt`、`DouyinLiveRecorder.egg-info/top_level.txt`、`uv.lock`、`coverage.json` | 依赖重算（filelock bump / maturin 入锁 / PyExecJS 出锁），覆盖率快照刷新 | 否 | 是（锁定集合变更） |
+
+### 模块 6：注释规范与审计（`scripts/check_annotations.py` + `AGENTS.md` + 产品源码）
+
+| # | 改动类型 | 文件或模块路径 | 简要改动说明 | 破坏性变更 | 配置项 / 依赖调整 |
+| --- | --- | --- | --- | --- | --- |
+| 25 | 修改内容 | `scripts/check_annotations.py`、`tests/test_check_annotations.py` | 取消 13% 注释密度下限（`--min-density` 移除、密度改纯统计），新增「低密度不判红」回归锁 | 否 | 是（工具参数 `--min-density` 移除） |
+| 26 | 修改内容 | `AGENTS.md`、`.agents/skills/comment-refactor-at-scale/references/pitfalls.md`、`.agents/skills/dlr-dev-playbook/references/annotation-tools.md` | 「修改注释只增不改」改为「得到许可后可删改」（默认补齐、授权后可删改重写，须跑 `--baseline` 证明只动注释） | 否 | 否 |
+| 27 | 修改内容 | `src/base.py`、`src/ffmpeg_install.py`、`src/ffmpeg_master_download.py`、`src/node_install.py`、`src/recorder_status.py`、`src/room.py`、`src/scheduler.py`、`src/utils.py`、`src/web_config.py`、`main.py`、`build_exe.py` | 删除墓碑/纯历史注/重复块，AST 完全等价 | 否 | 否 |
+
+### 模块 7：许可证与元数据（`LICENSE` + `pyproject.toml` + 配置文件）
+
+| # | 改动类型 | 文件或模块路径 | 简要改动说明 | 破坏性变更 | 配置项 / 依赖调整 |
+| --- | --- | --- | --- | --- | --- |
+| 28 | 修改内容 | `LICENSE` | MIT 替换为 MIT + NO CLAUDE 许可证（MITNC-1.0），新增 Excluded Party 排除与 TDM opt-out 条款，补版权共有人 | 是（许可证条款变更，改变授权范围） | 是（许可证标识） |
+| 29 | 修改内容 | `pyproject.toml`、`pyrightconfig.json`、`rust/Cargo.toml`、`README.md`、`README_EN.md`、`DouyinLiveRecorder.egg-info/PKG-INFO` | 各处许可声明统一 MITNC-1.0（PKG-INFO 用 `License-Expression`、移除与 PEP 639 冲突的 MIT classifier） | 否 | 是（许可元数据字段） |
+
+### 模块 8：文档、版本与归档（`CODE_WIKI.md` + `README.md` + `docs/` + `docker-compose.yaml`）
+
+| # | 改动类型 | 文件或模块路径 | 简要改动说明 | 破坏性变更 | 配置项 / 依赖调整 |
+| --- | --- | --- | --- | --- | --- |
+| 30 | 修改内容 | `pyproject.toml`、`AGENTS.md`、`CODE_WIKI.md`、`CODE_WIKI_EN.md`、`docker-compose.yaml` | 版本号同步至 4.9.0 | 否 | 否 |
+| 31 | 修改内容 | `README.md`、`README_EN.md` | 精简发布说明、移除平台数硬编码、同步文档统计与配置说明、徽章调整 | 否 | 否 |
+| 32 | 修改内容 | `CODE_WIKI.md`、`CODE_WIKI_EN.md`、`docs/changelog/code-wiki-history-zh.md`、`docs/changelog/code-wiki-history-en.md`、`docs/agent-reference/project-structure.md` | 双语归档卷追加 v4.8.0/v4.9.0 条目，目录树与统计同步；本次补本按模块总览小节 | 否 | 否 |
 
 ## 更新日志
 

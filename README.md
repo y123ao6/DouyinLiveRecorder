@@ -166,7 +166,7 @@ DouyinLiveRecorder/
 ├── downloads/ · logs/ · backup_config/  # 运行时产物（git 忽略）
 ├── scripts/                    # run_gates · check_* · compile_po · sync_metadata · smoke_test · sync_version
 ├── tests/                      # pytest 用例 + frontend/*.mjs
-├── docs/                       # agent-reference · changelog · worklog
+├── docs/                       # agent-reference · changelog · gui-redesign · rust-acceleration · worklog
 ├── main.py / gui.py / web.py   # CLI / GUI / Web 三个入口
 ├── i18n.py · msg_push.py · build_exe.py
 ├── requirements.txt · pyproject.toml · uv.lock
@@ -472,6 +472,23 @@ https://www.douyin.com/user/MS4wLjABAAAA3kr2yA4aRD-sjf9cx8xkOH8Di3RjktpKcAvqIetp
 | `TZ` | 时区设置 | `Asia/Shanghai` |
 | `TERM` | 终端类型 | `xterm-256color` |
 
+### 项目特定环境变量
+
+> 除上表通用变量外，程序还读取以下变量；取值 `1` / `true` / `yes` 视为开启（凭据类留空时回退到配置或内置缺省）。
+
+| 变量名 | 说明 |
+| --- | --- |
+| `XHS_SESSION_SID` | 小红书 app 端会话 sid，优先级：环境变量 > `config.ini [Cookie] xhs_session_sid` > 内置缺省 |
+| `TIKTOK_GUEST_COOKIE` | TikTok 访客 cookie，优先级：环境变量 > `config.ini [Cookie] tiktok_guest_cookie` > 内置缺省 |
+| `POPKONTV_APP_CREDENTIAL` | 覆盖 PopkonTV app credential，用于凭据轮换、无需改代码 |
+| `DLR_JS_STRICT_HASH` | 设为开启后，签名脚本 SHA256 与钉定值不符即拒绝执行（默认只告警不阻断） |
+| `DLR_BACKUP_KEEP_SECRETS` | 设为开启后，配置备份保留明文凭据（默认脱敏为 `***`）；仅在确认备份去向可信时使用 |
+| `DOUYIN_WEB_ALLOW_INSECURE` | 破例开关：允许 Web 面板在关闭认证 / 绑定非回环地址时仍启动并放行请求。**不推荐**，仅用于已自行做好网络隔离的部署 |
+| `DOUYIN_WEB_ALLOW_INTERNAL_TARGET` | 破例开关：允许 `[Web]` 中的代理 / SMTP / 推送地址指向本机或内网自建服务（如与录制器同机部署的 ntfy）。**不推荐** |
+| `DOUYIN_SKIP_RUNTIME_CHECK` | 导入 `src` 时跳过 Node.js 运行时检查与自动安装，供测试 / CI / 静态工具使用 |
+| `DLR_GUI_PARENT` | 标记当前进程为 GUI 父进程（内部使用，日志归档等场景识别） |
+| `DLR_RUNTIME_SHA256` | 发布路径按槽位注入目标运行时哈希（JSON），优先于在线值、冲突只告警不覆盖；用于逐字节复现 |
+
 ## 🎬 使用说明
 
 ### 命令行模式
@@ -758,6 +775,15 @@ pip install -r requirements.txt
 pip install .[dev]
 ```
 
+### Rust 扩展本地构建（可选）
+
+`src._dlr_core` 是 PyO3 扩展，缺失时 Python 侧自动降级纯 Python、调用点零改动，普通使用与打包产物无需单独编译。修改 `rust/` 后需重新编译：
+
+```bash
+pip install -e ".[build]"      # 一次装齐 PyInstaller + maturin（构建后端）
+maturin develop --release      # 编译并装回 .venv 的 src._dlr_core
+```
+
 ### 代码规范
 
 ```bash
@@ -783,6 +809,8 @@ pytest
 > **注释规范**：模块/函数说明统一使用 `#` 行注释，不使用三引号 `"""` 文档字符串；功能性多行字符串字面量（模板/SQL）改用单引号 + 换行拼接而非 `"""`。
 
 > **五工具质量门禁**：本项目以 `mypy`（src + tests）/ `basedpyright`（本地补充）/ `pytest`（0 warnings）/ `ruff format --check` + `ruff check` / `ty check` 联合作为质量门禁，CI 全绿为合入前提。通过数与覆盖率以最近一次门禁输出为准。
+
+> **门禁一键入口**：`python scripts/run_gates.py` 按固定顺序跑完全部 `--check` 型门禁（任一失败非 0 退出），覆盖率门槛另由 `python scripts/check_coverage.py` 把关；具体命令与版本以 [`AGENTS.md`](AGENTS.md)「格式化命令」为准。
 
 > **测试说明**：`tests/test_web_api.py` 的符号链接相关用例（`TestListFiles::test_broken_symlink_skipped` / `test_symlink_outside_skipped`）在无法创建真实符号链接的环境（未开启开发者模式的 Windows、部分沙箱）会自动 `pytest.skip`，属正常现象，不代表代码缺陷。
 
@@ -932,14 +960,42 @@ brew install node
 
 ## ⏳ 更新日志
 
-### v4.8.0 (2026-11-07 ~ 2026-12-06) — PyO3 热点迁移 Phase 1（Rust 扩展 src._dlr_core + maturin 构建后端，六函数下沉，最高 8.52x）/ 质量门禁工具链切换为 Ruff 0.17.6 + ty 1.2.0（CI 的 ty 门禁归位 typecheck）/ NO_PROXY 崩溃双层加固（启动期环境归一化 + httpx 构造点显式代理解析）/ 运行时兼容范围扩到 Python 3.15 与 Node.js 26.13.0 / 无节配置备份不再落成 0 字节 / 侧栏偏好下拉滚轮误切修复 / i18n 四语目录 1206 → 913 键 / 平台数表述统一为 51 与元数据同源对账
+### v4.9.0 (2026-12-08 ~ 2026-12-21) — Rust 扩展三项下沉（Tars 解码 / SSRF aton / X-Bogus 字节运算，差分 1825 条）/ 平台链接识别改 DNS 标签边界准入并统一分派 / JS 引擎统一为 exejs（摘除 PyExecJS）/ 持续监控列表随直播间状态动态维护 / 许可证统一 MITNC-1.0 与元数据单一事实源对账 / 全仓注释审计取消 13% 密度下限 / maturin 纳入 build extra 并加 CI 自证
 
-> 本版本（v4.8.0，2026-11-07 ~ 12-06）是一次「热点下沉 + 工具链换代」周期：① **Rust 加速落地**——新增 PyO3 扩展 `src._dlr_core`（abi3-py314 单产物覆盖 3.14/3.15）与 maturin 构建后端，六函数下沉、扩展缺失时降级纯 Python 且调用点零改动，差分 1006 用例锁语义，性能基线全部不劣化（最高 8.52x）；② **质量门禁工具链换代**——black / isort 由 Ruff 0.17.6 接管（格式 + 导入序 + E9/F821/F811/I），新增 ty 1.2.0 类型门禁，CI 的 `ty check` 从只装 ruff 的 static 归位到装齐依赖的 typecheck；③ **NO_PROXY 崩溃双层加固**——启动期进程环境归一化 + 全部 httpx 构造点 `trust_env=False` 显式环境代理解析；④ **兼容范围与文档同源**——运行时声明扩到 Python 3.15 / Node.js 26.13.0，平台数统一为 51，i18n 四语目录与元数据完成对账；⑤ **缺陷收口**——无节配置备份不再落成 0 字节、侧栏偏好下拉滚轮不再误切、CI 的 ty 假红根治。**存在行为变化与依赖面变更（开发工具链、构建后端、代理环境变量口径）**，见下方专节。详细根因与验证见 [CODE_WIKI.md](CODE_WIKI.md)。
+> 本版本（v4.9.0，2026-12-08 ~ 12-21）是一次「热点继续下沉 + 准入口径统一 + 元数据收口」周期：① **Rust 加速扩容**——新增 `decode_hy_push`（Tars 高层解码）、`ipv4_from_aton`（SSRF aton 算术）、`_xbogus` 的 RC4 + 自定义 base64 三项下沉，导出 4 个新符号并同步 `.pyi`，差分锁扩到 1825 条，变异验证×3，真机 URL 验证（虎牙弹幕 WSS / HLS 探针 / 抖音解析）；② **准入与分派统一**——`PLATFORM_HOST` / `OVERSEAS_PLATFORM_HOST` 改 DNS 标签边界 + 祖域条目，配置行 URL 做文本清洗，抖音 `web_rid` 改按 `urlsplit().path` 取段（新增 `www.douyin.com/root/live/<id>` 形态），Shopee 地区站补分派；③ **录制链路**——持续监控列表随直播间状态动态维护（`monitor_url_set` / `recording_url_set` + 录制开始/结束钩子），关播后加回并由主循环重新拉起；④ **依赖与合规**——JS 引擎统一为 exejs（删除 PyExecJS 回退与类型存根），许可证由 MIT 改为 MITNC-1.0，PKG-INFO 改用 `License-Expression` 并移除冲突的 MIT classifier；⑤ **工程收口**——`sync_metadata.py --check` 增加 PKG-INFO 内嵌 README 正文比对并纳入门禁 / pre-commit / CI 三重拦截，全仓注释审计后取消 13% 密度下限，`maturin` 显式纳入 `build` extra 且 CI 加自证。**存在授权范围变更（MIT → MITNC-1.0）与依赖面变更（运行时删除 PyExecJS，18 → 17 条）**，见下方专节。详细根因与验证见 [CODE_WIKI.md](CODE_WIKI.md)。
+
+**✨ 新增功能 / 改进**
+- **Rust 扩展三项下沉**：`decode_hy_push`（虎牙 Tars 高层解码，单导出不暴露游标类）、`ipv4_from_aton`（SSRF aton 纯算术子集，`stream_select` / `web_config` 收敛为一份）、`_xbogus` 的 RC4 + 自定义 base64；`core_version()` 随 `rust/Cargo.toml` 对齐 4.9.0，扩展缺失时降级纯 Python、调用点零改动。
+- **持续监控列表动态维护**：新增 `monitor_url_set` / `recording_url_set` 与 `mark_recording_started` / `mark_recording_ended` 录制钩子；已开播且已录制的房间移出监控、关播后加回并由主循环重新拉起，`monitoring` 改由列表长度派生。
+- **构建与打包链补全**：`maturin>=1.9,<2.0` 显式列入 `build` extra（与 `[build-system] requires` 同源），`pip install -e ".[build]"` 一次装齐；CI 发布/打包 job 各加 `python -m maturin --version` 自证。
+
+**⚠️ 破坏性变更 / 行为变化**
+- **许可证由 MIT 变更为 MITNC-1.0**（MIT + NO CLAUDE，新增 Excluded Party 排除与 TDM opt-out 条款），授权范围收紧；`PKG-INFO` 改 `License-Expression: LicenseRef-MITNC-1.0` 并移除与 PEP 639 冲突的 MIT classifier。
+- **JS 执行引擎统一为 exejs**：删除 `src/spider.py` / `src/utils.py` 的 PyExecJS 回退分支与 `typings/execjs/` 存根，`ProgramError` 对外不变并映射 `ExejsProgramError`。
+- **注释密度下限取消**：`check_annotations.py --min-density` 参数移除，密度改纯统计；AGENTS「修改注释只增不改」改为「得到许可后可删改」，删改后须跑 `--baseline` 证明只动注释。
+
+**📦 依赖变更**
+- **运行时依赖 -1**：摘除 `PyExecJS`（18 → 17 条），`exejs` 成唯一 JS 引擎；egg-info / uv.lock 同步重生。
+- **构建依赖 +1**：`[build]` extra 新增 `maturin>=1.9,<2.0`；Rust crate 依赖 `unicode-normalization` 不进 `requirements.txt`。
+
+**🛠️ 仓库维护与文档**
+- 元数据单一事实源对账：`sync_metadata.py --check` 增加 PKG-INFO 内嵌 README 正文比对（漂移退 1），纳入 AGENTS 门禁块 / pre-commit / CI 三重拦截；`README.md` 与 PKG-INFO 内嵌正文逐字节对齐。
+- 全仓注释审计（263 文件 / 28,526 行注释）：删除纯历史注、重复块与墓碑注释及 `build_exe.py` 5 处体积标注，AST 完全等价。
+- 双语 CODE_WIKI 按模块改动总览（8 模块 / 32 条）与归档卷同步至 2026-12-21。
+
+**🧪 测试与验证**
+- 差分与变异：Rust 差分锁 1825 条全绿，变异验证×3（Tars 边界 / aton 范围 / xbogus 字母表）效应精确吻合，`cargo test --no-default-features` 8 passed。
+- 门禁读数：`run_gates.py` 11 条全绿；全量 `pytest` 6631 passed / 16 skipped（8 条 `test_ci_retry_action.py` 为本机无 WSL 分发版环境项，2026-12-20）；覆盖率 85.03%（67 模块全达标）；mypy 双平台 251 文件零问题、basedpyright 0/0/0、`ty check` All checks passed。
+- 真机 / 端到端：虎牙 `https://www.huya.com/660000` 弹幕 WSS 收到 `online` 帧、公网 HLS `https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8` 校验通过、抖音 `https://live.douyin.com/745964462470` 解析与弹幕握手成功。
+
+### v4.8.0 (2026-11-07 ~ 2026-12-06) — PyO3 热点迁移 Phase 1（Rust 扩展 src._dlr_core + maturin 构建后端，六函数下沉，最高 8.52x）/ 质量门禁工具链切换为 Ruff 0.17.6 + ty 1.2.0（CI 的 ty 门禁归位 typecheck）/ NO_PROXY 崩溃双层加固（启动期环境归一化 + httpx 构造点显式代理解析）/ 运行时兼容范围扩到 Python 3.15 与 Node.js 26.14.0 / 无节配置备份不再落成 0 字节 / 侧栏偏好下拉滚轮误切修复 / i18n 四语目录 1206 → 913 键 / 平台数表述统一为 51 与元数据同源对账
+
+> 本版本（v4.8.0，2026-11-07 ~ 12-06）是一次「热点下沉 + 工具链换代」周期：① **Rust 加速落地**——新增 PyO3 扩展 `src._dlr_core`（abi3-py314 单产物覆盖 3.14/3.15）与 maturin 构建后端，六函数下沉、扩展缺失时降级纯 Python 且调用点零改动，差分 1006 用例锁语义，性能基线全部不劣化（最高 8.52x）；② **质量门禁工具链换代**——black / isort 由 Ruff 0.17.6 接管（格式 + 导入序 + E9/F821/F811/I），新增 ty 1.2.0 类型门禁，CI 的 `ty check` 从只装 ruff 的 static 归位到装齐依赖的 typecheck；③ **NO_PROXY 崩溃双层加固**——启动期进程环境归一化 + 全部 httpx 构造点 `trust_env=False` 显式环境代理解析；④ **兼容范围与文档同源**——运行时声明扩到 Python 3.15 / Node.js 26.14.0，平台数统一为 51，i18n 四语目录与元数据完成对账；⑤ **缺陷收口**——无节配置备份不再落成 0 字节、侧栏偏好下拉滚轮不再误切、CI 的 ty 假红根治。**存在行为变化与依赖面变更（开发工具链、构建后端、代理环境变量口径）**，见下方专节。详细根因与验证见 [CODE_WIKI.md](CODE_WIKI.md)。
 
 **✨ 新增功能 / 改进**
 - **PyO3 热点迁移 Phase 1**：新增 `rust/` crate（abi3-py314 单产物覆盖 3.14/3.15，`rust-toolchain.toml` 钉 1.100.1）与 `src/_dlr_core.pyi` 类型存根；六函数（URL 匹配 / 归一化）下沉，crate 内置 urlsplit 3.14 复刻子集（括号失配、IPv4 入括号、IPvFuture、NFKC 注入等非法形态在构造期报错）与 rstr 字符类翻译器；Python 侧派发头在 `_dlr_core_mod` 缺失时走纯 Python 原体，调用点零改动。
 - **构建与打包链同步接入扩展**：`[build-system]` 切 maturin 并以 `[tool.maturin]` 对账原 setuptools 发行面（基线 wheel 80 项零缺失，唯一新增 `src/_dlr_core.pyd`）；CI 新增 `rust-ext` job（强制编译扩展后跑差分与 `cargo test`，纳入 ci-summary）；Dockerfile 构建段 rustup 引导 + pip wheel + `.so` 提取、运行段并入 `/app/src`；`build_exe.py` 的 `hidden_common` 显式收 `src._dlr_core`。
-- **运行时兼容范围扩到 Python 3.15 / Node.js 26.13.0**：声明、CI 双矩阵、Docker 双构建参数与回归锁同时覆盖新旧两端。
+- **运行时兼容范围扩到 Python 3.15 / Node.js 26.14.0**：声明、CI 双矩阵、Docker 双构建参数与回归锁同时覆盖新旧两端。
 - **类型检查门禁换代**：Ruff 0.17.6 接管原 black / isort（`ruff format` + `ruff check --select E9,F821,F811,I`），新增 ty 1.2.0 逐行带理由抑制的类型门禁（`[tool.ty.environment]` 钉 python 3.14 / win32，扫描面与 mypy 同源排除）；`.pre-commit-config.yaml` 与 `ci.yml` 常量同批切换，Pytype 因上游拒绝 Python >3.12 仅备案、不进可执行门禁。
 
 **🐛 修复的问题**

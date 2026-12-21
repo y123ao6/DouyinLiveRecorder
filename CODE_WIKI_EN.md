@@ -26,6 +26,7 @@ English&nbsp;&nbsp;|&nbsp;&nbsp;[**简体中文**](CODE_WIKI.md)
 - [Change Overview by Module (2026-10-29)](#change-overview-by-module-2026-10-29)
 - [Change Overview by Module (2026-12-01)](#change-overview-by-module-2026-12-01)
 - [Change Overview by Module (2026-12-06)](#change-overview-by-module-2026-12-06)
+- [Change Overview by Module (2026-12-21)](#change-overview-by-module-2026-12-21)
 - [Changelog](#changelog)
 
 ## Document Statistics and Index
@@ -1603,6 +1604,82 @@ python scripts/smoke_test.py -c scripts/smoke_web.json -r smoke_report.html -f h
 | 27 | Modification | `uv.lock` | The lock set was recomputed from the dev dependencies: `ruff` / `ty` entered the lock, `black` / `isort` left it | No | Yes (locked set changed) |
 | 28 | Modification | `DouyinLiveRecorder.egg-info/requires.txt`, `DouyinLiveRecorder.egg-info/PKG-INFO`, `DouyinLiveRecorder.egg-info/SOURCES.txt` | The `[dev]` section lost two entries and gained two, and the metadata plus source manifest were regenerated accordingly | No | Yes (generated metadata follows the dev-dependency change) |
 | 29 | Modification | `coverage.json` | The coverage snapshot was refreshed by this round's rerun | No | No |
+
+## Change Overview by Module (2026-12-21)
+
+> This round covers the 20 commits from baseline `002bc34` (2026-12-06, the previous by-module sync point) to `cd14e66`: `git status` / `git diff` (both staged and unstaged) are empty with no untracked files, so all changes come from `git log`. There are 89 file changes (5 added / 12 removed / 72 modified, plus one R100 rename of `analysis-rust-substitution-full-module-2026-12-20.md` into `docs/worklog/`). They are grouped by functional domain into 8 modules and 32 entries, each tagged with change type, path, breaking status and config/dependency impact. This round switches the license from MIT to MITNC-1.0 (an authorization-scope change, marked breaking); drops the runtime dependency `PyExecJS` and adds `maturin` to the `build` extra; otherwise no runtime API removals. Per-module detail and verification readings are in the 2026-12-06 to 2026-12-21 entries of [`docs/changelog/code-wiki-history-en.md`](docs/changelog/code-wiki-history-en.md).
+
+### Module 1: Runtime Binary Pinning and Supply-Chain Verification (`build_exe.py` + `.github/workflows/` + domain Skills)
+
+| # | Change Type | File / Module Path | Brief Description | Breaking Change | Config / Dependency Change |
+| --- | --- | --- | --- | --- | --- |
+| 1 | New Feature | `build_exe.py` | Added `read_supported_node_majors` / `_node_major` / `_select_node_lts`, narrowing Node LTS selection to the majors declared in `pyproject.toml`; an upstream cross-major jump now fails closed and aborts the build | No | Yes (reads `[tool.douyin-live-recorder].node_versions`) |
+| 2 | Modification | `build_exe.py` | GPG verification changed from a single fingerprint to a fingerprint set; `DLR_RUNTIME_SHA256` injected values take precedence over online values (reproducibility escape hatch); the pin table retreats from a manual gate to an offline fallback baseline | No | Yes (verification fingerprint set, injection precedence) |
+| 3 | Modification | `build_exe.py` | Re-pinned Node v26.14.0 and FFmpeg 9.1 across five platforms (hashes / signature URLs); the windows rolling alias now maps to 9.1 and linux takes the month-end tag `autobuild-2026-11-30` | No | Yes (hash and URL pairs updated) |
+| 4 | Modification | `src/ffmpeg_linux_download.py` | The github-monthly resolver no longer hardcodes a generation and automatically selects the highest stable generation asset | No | No |
+| 5 | Modification | `.github/workflows/build-release.yml`, `.github/workflows/ci.yml` | Release-chain `--pin-source adopt` and `DLR_RUNTIME_SHA256` passthrough synced to the new criterion | No | Yes (CI release parameters) |
+| 6 | Modification | `AGENTS.md`, `.agents/skills/dlr-domain-constraints/SKILL.md`, `.agents/skills/dlr-domain-constraints/references/pin-linux-endpoints.md`, `docs/agent-reference/measured-evidence.md`, `README.md`, `README_EN.md`, `CODE_WIKI.md`, `CODE_WIKI_EN.md`, `pyproject.toml`, `DouyinLiveRecorder.egg-info/PKG-INFO` | Compatibility range and pinning notes synced to the "automatic upstream follow + offline fallback baseline" criterion | No | Yes (documentation-level sync, not a new configurable item) |
+| 7 | Modification | `tests/test_build_exe.py`, `tests/test_ffmpeg_linux_download.py`, `tests/test_runtime_version_compat.py` | Pinning and verification regression locks updated to the new criterion | No | No |
+
+### Module 2: Rust Acceleration Extension (`rust/` + `src/_dlr_core.pyi` + dispatch heads + analysis reports)
+
+| # | Change Type | File / Module Path | Brief Description | Breaking Change | Config / Dependency Change |
+| --- | --- | --- | --- | --- | --- |
+| 8 | New Feature | `rust/src/lib.rs`, `src/_dlr_core.pyi`, `src/douyin_live_recorder_core.pdb` | Sank three items: decode_hy_push (high-level Tars decode), ipv4_from_aton (SSRF aton arithmetic) and _xbogus RC4 + custom base64; extension exports mirrored in the `.pyi`; added a PDB artifact | No (falls back to pure Python when absent, call sites unchanged) | No |
+| 9 | Modification | `rust/Cargo.toml`, `rust/Cargo.lock` | abi3 became a default feature (`default = ["abi3"]`); local `cargo test` uses `--no-default-features` to avoid Windows `0xc0000139`; release artifact byte-identical | No | Yes (Rust crate feature organization, not a runtime dependency) |
+| 10 | Modification | `src/stream_select.py`, `src/web_config.py`, `src/platforms/_xbogus.py`, `src/platforms/huya.py` | SSRF same-scope decision converged onto the Rust dispatch head with an ASCII range gate; xbogus and Huya danmaku decoding moved to the extension path, with error exits preserved (no silent downgrade) | No (equivalent refactor, error exits retained) | No |
+| 11 | New Feature | `docs/rust-acceleration/analysis-module-rewrite-candidates.md`, `docs/worklog/analysis-rust-substitution-full-module-2026-12-20.md` | Added a full-module Rust substitution feasibility analysis; the latter was archived into `docs/worklog/` via an R100 rename | No | No |
+| 12 | Modification | `tests/test_differential_rust_core.py`, `tests/test_stream_select.py`, `tests/test_web_config.py`, `tests/test_tars_frames.py`, `tests/test_huya_tars_simple_list.py`, `tests/test_douyin_signature_encoding.py` | Differential locks extended to the three sunk items (1825 cases) with real-URL verification added | No | No |
+
+### Module 3: Platform Link Recognition and JS Engine (`main.py` + `requirements.txt` + `src/spider.py`)
+
+| # | Change Type | File / Module Path | Brief Description | Breaking Change | Config / Dependency Change |
+| --- | --- | --- | --- | --- | --- |
+| 13 | Modification | `main.py` | `PLATFORM_HOST` / `OVERSEAS_PLATFORM_HOST` changed from subdomain enumeration to bare registrable domains, admission switched to DNS-label-boundary matching and dispatch unified (fixes multiple sites misread as "unknown link") | No (bug fix, not an API change) | No |
+| 14 | Removal | `requirements.txt`, `pyproject.toml`, `typings/execjs/*.pyi` (12 files), `src/spider.py`, `src/room.py`, `tests/test_regression_utils.py`, `tests/test_utils.py` | Dropped the `PyExecJS` dependency and its fallback branch, leaving `exejs` as the sole JS engine; removed its 12 type stubs; test doubles turned into defensive coverage | No (a missing package now fails at startup, surfacing earlier) | Yes (runtime dependency -1: `PyExecJS`) |
+| 15 | New Feature | `src/spider.py` | Added Douyin web/enter room-key extraction (next to `_extract_room_data_from_html`) | No | No |
+| 16 | Modification | `tests/test_platform_dispatch.py`, `tests/test_douyin_url_resolution.py` | Platform-dispatch and URL-resolution regression locks updated for registrable-domain admission | No | No |
+
+### Module 4: Recording Monitor and Notification (`main.py` + `src/notify.py`)
+
+| # | Change Type | File / Module Path | Brief Description | Breaking Change | Config / Dependency Change |
+| --- | --- | --- | --- | --- | --- |
+| 17 | New Feature | `main.py`, `src/notify.py` | The continuous-monitor list is now maintained dynamically with room state (`monitor_url_set` / `recording_url_set`, `monitoring` derived from set length); added `mark_recording_started` / `mark_recording_ended` recording hooks | No | No |
+| 18 | New Feature | `tests/test_monitor_url_dynamic.py`, modification of `tests/test_notify.py`, `tests/test_regression_main.py` | Regression locks for dynamic monitoring and recording hooks | No | No |
+
+### Module 5: Build Packaging and Quality Gates (`pyproject.toml` + `scripts/` + `.pre-commit-config.yaml` + CI)
+
+| # | Change Type | File / Module Path | Brief Description | Breaking Change | Config / Dependency Change |
+| --- | --- | --- | --- | --- | --- |
+| 19 | New Feature | `pyproject.toml`, `DouyinLiveRecorder.egg-info/requires.txt`, `.github/workflows/build-release.yml`, `.github/workflows/ci.yml`, `.agents/skills/dlr-dev-playbook/references/build-details.md`, `tests/test_ci_build_extra.py` | `maturin>=1.9,<2.0` added to the `build` extra, release/packaging CI jobs gained a `maturin --version` self-check; added a Rust local-build section | No | Yes (build extra +1: `maturin`) |
+| 20 | New Feature | `scripts/sync_metadata.py`, `.pre-commit-config.yaml`, `AGENTS.md`, `tests/test_pre_commit_config.py`, `tests/test_scripts_error_paths.py` | `--check` now compares the PKG-INFO embedded README body (drift exits 1, missing body exits 1), wired into the AGENTS gate block / pre-commit / ci.yml triple interception | No | Yes (new pre-commit hook `sync-metadata-check`) |
+| 21 | Modification | `DouyinLiveRecorder.egg-info/PKG-INFO` | Embedded README byte-aligned with `README.md` | No | Yes (generated metadata recomputed from source) |
+| 22 | Modification | `.github/workflows/ci.yml`, `pyproject.toml`, `AGENTS.md`, `tests/test_runtime_version_compat.py` | The ty gate moved from the ruff-only static job into the dependency-complete typecheck job; added `[tool.ty.environment]` pinning py3.14/win32 and a `[tool.ty.src]` exclude list | No (removes false reds) | Yes (new ty configuration sections) |
+| 23 | Modification | `.gitignore`, `.dockerignore`, `build_exe.py`, `scripts/report_bundle_size.py`, `tests/test_run_gates.py` | Removed isort residue (`*.isorted` ignore entries and comments), gate sample switched from isort to `ruff format` | No | No |
+| 24 | Modification | `DouyinLiveRecorder.egg-info/requires.txt`, `DouyinLiveRecorder.egg-info/top_level.txt`, `uv.lock`, `coverage.json` | Dependency recalculation (filelock bump / maturin in lock / PyExecJS out of lock), coverage snapshot refreshed | No | Yes (locked set changed) |
+
+### Module 6: Comment Conventions and Audit (`scripts/check_annotations.py` + `AGENTS.md` + product sources)
+
+| # | Change Type | File / Module Path | Brief Description | Breaking Change | Config / Dependency Change |
+| --- | --- | --- | --- | --- | --- |
+| 25 | Modification | `scripts/check_annotations.py`, `tests/test_check_annotations.py` | Removed the 13% comment-density floor (`--min-density` dropped, density is statistics only), added a "low density is not a violation" regression lock | No | Yes (tool argument `--min-density` removed) |
+| 26 | Modification | `AGENTS.md`, `.agents/skills/comment-refactor-at-scale/references/pitfalls.md`, `.agents/skills/dlr-dev-playbook/references/annotation-tools.md` | "Append-only comments" became "delete/rewrite allowed once licensed" (completion by default; deletion/rewrite allowed with permission, must pass `--baseline` to prove only comments changed) | No | No |
+| 27 | Modification | `src/base.py`, `src/ffmpeg_install.py`, `src/ffmpeg_master_download.py`, `src/node_install.py`, `src/recorder_status.py`, `src/room.py`, `src/scheduler.py`, `src/utils.py`, `src/web_config.py`, `main.py`, `build_exe.py` | Removed tombstones / pure-history notes / duplicate blocks, AST fully equivalent | No | No |
+
+### Module 7: License and Metadata (`LICENSE` + `pyproject.toml` + configuration files)
+
+| # | Change Type | File / Module Path | Brief Description | Breaking Change | Config / Dependency Change |
+| --- | --- | --- | --- | --- | --- |
+| 28 | Modification | `LICENSE` | MIT replaced by MIT + NO CLAUDE License (MITNC-1.0), adding an Excluded Party exclusion and TDM opt-out clause, plus a copyright co-owner | Yes (license terms change, alters the authorization scope) | Yes (license identifier) |
+| 29 | Modification | `pyproject.toml`, `pyrightconfig.json`, `rust/Cargo.toml`, `README.md`, `README_EN.md`, `DouyinLiveRecorder.egg-info/PKG-INFO` | License declarations unified to MITNC-1.0 (PKG-INFO uses `License-Expression`, PEP 639-conflicting MIT classifier removed) | No | Yes (license metadata fields) |
+
+### Module 8: Documentation, Version and Archives (`CODE_WIKI.md` + `README.md` + `docs/` + `docker-compose.yaml`)
+
+| # | Change Type | File / Module Path | Brief Description | Breaking Change | Config / Dependency Change |
+| --- | --- | --- | --- | --- | --- |
+| 30 | Modification | `pyproject.toml`, `AGENTS.md`, `CODE_WIKI.md`, `CODE_WIKI_EN.md`, `docker-compose.yaml` | Version synced to 4.9.0 | No | No |
+| 31 | Modification | `README.md`, `README_EN.md` | Release notes condensed, hardcoded platform count removed, document statistics and configuration notes synced, badges adjusted | No | No |
+| 32 | Modification | `CODE_WIKI.md`, `CODE_WIKI_EN.md`, `docs/changelog/code-wiki-history-zh.md`, `docs/changelog/code-wiki-history-en.md`, `docs/agent-reference/project-structure.md` | Bilingual archive volumes gained v4.8.0/v4.9.0 entries, directory tree and statistics synced; this round adds the by-module overview section | No | No |
 
 ## Changelog
 

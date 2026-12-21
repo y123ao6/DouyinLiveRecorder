@@ -102,6 +102,7 @@ tests/test_build_exe.py
 tests/test_check_annotations.py
 tests/test_check_coverage.py
 tests/test_check_runtime_pins.py
+tests/test_ci_build_extra.py
 tests/test_ci_frontend_registration.py
 tests/test_ci_pytest_env_parity.py
 tests/test_ci_retry_action.py
@@ -163,6 +164,7 @@ tests/test_logger_gui_parent.py
 tests/test_logger_room_context.py
 tests/test_machine_validation_fixes.py
 tests/test_main_fixes.py
+tests/test_monitor_url_dynamic.py
 tests/test_msg_push.py
 tests/test_no_proxy_env_guard.py
 tests/test_node_install.py

@@ -1,19 +1,32 @@
-![video_spider](https://socialify.git.ci/y123ao6/DouyinLiveRecorder/image?font=Inter&forks=1&language=1&owner=1&pattern=Circuit%20Board&stargazers=1&theme=Light)
 
-English&nbsp;&nbsp;|&nbsp;&nbsp;[简体中文](README.md)
+
+![video\_spider](https://socialify.git.ci/y123ao6/DouyinLiveRecorder/image?font=Inter\&forks=1\&language=1\&owner=1\&pattern=Circuit%20Board\&stargazers=1\&theme=Light)
+
+|           |                     |
+| --------- | ------------------- |
+| English   |   [简体中文](README.md) |
 
 ## 💡 Introduction
 
-[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
-[![Python Version](https://img.shields.io/badge/python-v3.14%2B%7Cv3.15%2B-blue?logo=python)](https://www.python.org/downloads/)
-[![Node.js Version](https://img.shields.io/badge/node.js-LTS_v24%2B%7CLTS_V26%2B-blue?logo=node.js)](https://nodejs.org/en/download)
-[![FFmpeg Version](https://img.shields.io/badge/ffmpeg-v9.1%2B-blue?logo=ffmpeg)](https://www.ffmpeg.org/download.html)
-[![Docker Version](https://img.shields.io/badge/docker-v20.10%2B-blue?logo=docker)](https://docs.docker.com/get-docker/)
-[![Supported Platforms](https://img.shields.io/badge/platforms-Windows%7CLinux%7CmacOS-blue)](https://github.com/y123ao6/DouyinLiveRecorder)
-[![GitHub issues](https://img.shields.io/github/issues/y123ao6/DouyinLiveRecorder)](https://github.com/y123ao6/DouyinLiveRecorder/issues)
-[![Latest Release](https://img.shields.io/github/v/release/y123ao6/DouyinLiveRecorder)](https://github.com/y123ao6/DouyinLiveRecorder/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/y123ao6/DouyinLiveRecorder/total)](https://github.com/y123ao6/DouyinLiveRecorder/releases/latest)
-[![Stars](https://img.shields.io/github/stars/y123ao6/DouyinLiveRecorder)](https://github.com/y123ao6/DouyinLiveRecorder/stargazers)
+![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)
+
+![Python Version](https://img.shields.io/badge/python-v3.14%2B%7Cv3.15%2B-blue?logo=python)
+
+![Node.js Version](https://img.shields.io/badge/node.js-LTS_v24%2B%7CLTS_V26%2B-blue?logo=node.js)
+
+![FFmpeg Version](https://img.shields.io/badge/ffmpeg-v9.1%2B-blue?logo=ffmpeg)
+
+![Docker Version](https://img.shields.io/badge/docker-v20.10%2B-blue?logo=docker)
+
+![Supported Platforms](https://img.shields.io/badge/platforms-Windows%7CLinux%7CmacOS-blue)
+
+![GitHub issues](https://img.shields.io/github/issues/y123ao6/DouyinLiveRecorder)
+
+![Latest Release](https://img.shields.io/github/v/release/y123ao6/DouyinLiveRecorder)
+
+![Downloads](https://img.shields.io/github/downloads/y123ao6/DouyinLiveRecorder/total)
+
+![Stars](https://img.shields.io/github/stars/y123ao6/DouyinLiveRecorder)
 
 A lightweight loop-monitoring live-stream recording tool that uses FFmpeg to record live sources from multiple platforms, supporting custom recording configuration and live-status notifications.
 
@@ -21,40 +34,38 @@ Upstream project: [ihmily/DouyinLiveRecorder](https://github.com/ihmily/DouyinLi
 
 ## ✨ Features
 
-| Feature | Description |
-| --- | --- |
-| 🎯 **Multi-platform support** | Supports 51 platforms including Douyin, TikTok, YouTube, Kuaishou, Huya, Douyu, Bilibili, etc. (more being added) |
-| 🔄 **Loop monitoring** | Automatically detects live status — starts recording when live and stops when offline |
-| 🎬 **Multiple formats** | Supports TS, MKV, FLV, MP4, MP3, M4A and other output formats |
-| 🖥️ **Three run modes** | CLI mode, GUI mode, and Web management panel mode |
-| 📊 **Quality monitoring** | Real-time detection of each room's actual quality, with automatic alerts on quality degradation |
-| 💬 **Danmaku recording** | Captures danmaku from Douyin / Douyu / Huya / Bilibili / TwitchTV, outputting SRT subtitles per segment, synced with video start/stop |
-| 👀 **Danmaku monitoring** | Standalone real-time danmaku viewer (not persisted to disk); viewable in both GUI and Web panel |
-| 🏷️ **Auto anchor-name update** | When an anchor renames, automatically syncs `URL_config.ini` and renames the recording directory and files |
-| 📱 **Message push** | Supports DingTalk, WeChat, email, Telegram, Bark, NTFY, PushPlus, etc. |
-| 🐳 **Docker support** | Supports Docker containerized deployment, ready to use out of the box |
-| 🌐 **Internationalization** | Built-in Simplified Chinese / English (US) / English (UK) / Traditional Chinese, with restart-free hot switching in GUI and Web panel |
-| ⚙️ **Flexible config** | Per-room customization of quality, format, segmented recording, etc., with hot-reload of config changes |
-| 🔐 **Web security** | Token auth, login brute-force rate limiting, path-traversal protection, sensitive-config masking, unauthenticated write protection |
+| Feature                         | Description                                                                                                                           |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| 🎯 **Multi-platform support**   | Supports 51 platforms including Douyin, TikTok, YouTube, Kuaishou, Huya, Douyu, Bilibili, etc. (more being added)                     |
+| 🔄 **Loop monitoring**          | Automatically detects live status — starts recording when live and stops when offline                                                 |
+| 🎬 **Multiple formats**         | Supports TS, MKV, FLV, MP4, MP3, M4A and other output formats                                                                         |
+| 🖥️ **Three run modes**         | CLI mode, GUI mode, and Web management panel mode                                                                                     |
+| 📊 **Quality monitoring**       | Real-time detection of each room's actual quality, with automatic alerts on quality degradation                                       |
+| 💬 **Danmaku recording**        | Captures danmaku from Douyin / Douyu / Huya / Bilibili / TwitchTV, outputting SRT subtitles per segment, synced with video start/stop |
+| 👀 **Danmaku monitoring**       | Standalone real-time danmaku viewer (not persisted to disk); viewable in both GUI and Web panel                                       |
+| 🏷️ **Auto anchor-name update** | When an anchor renames, automatically syncs `URL_config.ini` and renames the recording directory and files                            |
+| 📱 **Message push**             | Supports DingTalk, WeChat, email, Telegram, Bark, NTFY, PushPlus, etc.                                                                |
+| 🐳 **Docker support**           | Supports Docker containerized deployment, ready to use out of the box                                                                 |
+| 🌐 **Internationalization**     | Built-in Simplified Chinese / English (US) / English (UK) / Traditional Chinese, with restart-free hot switching in GUI and Web panel |
+| ⚙️ **Flexible config**          | Per-room customization of quality, format, segmented recording, etc., with hot-reload of config changes                               |
+| 🔐 **Web security**             | Token auth, login brute-force rate limiting, path-traversal protection, sensitive-config masking, unauthenticated write protection    |
 
 ## 🚀 Quick Start
 
 ### Method 1: Download the release package (recommended for beginners)
 
-1. Go to [Releases](https://github.com/y123ao6/DouyinLiveRecorder/releases) and download the latest released zip archive.
-   Each platform ships two packages — **lite** (no bundled ffmpeg/node; the app tries to fetch them on first start)
-   and **full** (runtime bundled). The **platform** segment of the attachment name is produced by
-   `build_exe.make_zip()`, which reads `sys.platform` and normalizes it through
-   `{"win32": "windows", "darwin": "macos"}` (anything else maps to `linux`); only the **architecture**
+1. Go to [Releases](https://github.com/y123ao6/DouyinLiveRecorder/releases) and download the latest released zip archive.  
+   Each platform ships two packages — **lite** (no bundled ffmpeg/node; the app tries to fetch them on first start)  
+   and **full** (runtime bundled). The **platform** segment of the attachment name is produced by  
+   `build_exe.make_zip()`, which reads `sys.platform` and normalizes it through  
+   `{"win32": "windows", "darwin": "macos"}` (anything else maps to `linux`); only the **architecture**  
    segment is the literal value of `platform.machine().lower()`:
-
-   | Target platform | Attachment name |
-   | --- | --- |
-   | Windows x64 | `DouyinLiveRecorder-v<version>-windows-amd64-lite.zip` / `-full.zip` |
-   | Linux x86_64 | `DouyinLiveRecorder-v<version>-linux-x86_64-lite.zip` / `-full.zip` |
-   | Linux aarch64 | `DouyinLiveRecorder-v<version>-linux-aarch64-lite.zip` / `-full.zip` |
-   | macOS (Apple Silicon) | `DouyinLiveRecorder-v<version>-macos-arm64-lite.zip` / `-full.zip` |
-
+   | Target platform       | Attachment name                                                      |
+   | --------------------- | -------------------------------------------------------------------- |
+   | Windows x64           | `DouyinLiveRecorder-v<version>-windows-amd64-lite.zip` / `-full.zip` |
+   | Linux x86_64          | `DouyinLiveRecorder-v<version>-linux-x86_64-lite.zip` / `-full.zip`  |
+   | Linux aarch64         | `DouyinLiveRecorder-v<version>-linux-aarch64-lite.zip` / `-full.zip` |
+   | macOS (Apple Silicon) | `DouyinLiveRecorder-v<version>-macos-arm64-lite.zip` / `-full.zip`   |
    > On Linux a lite package is fetched in this order: `yum` → `apt` → the official month-end build downloaded directly (verified against the asset digest published by `api.github.com`); only when all of those fail does the app ask you to install ffmpeg manually.
 2. After extracting, add live-room URLs to `URL_config.ini` inside the `config` folder
 3. Run `DouyinLiveRecorder.exe` to start recording
@@ -96,62 +107,72 @@ docker build --build-arg APP_VERSION="$(python -c "import tomllib;print(tomllib.
 docker run -d -v ./config:/app/config -v ./downloads:/app/downloads -v ./logs:/app/logs -v ./backup_config:/app/backup_config douyin-live-recorder
 ```
 
-> Inside the container, FFmpeg and Node.js are provided by the image itself (installed via apt) — no need to mount the local `ffmpeg/`, `node/` directories;
-> `config/`, `downloads/`, `logs/`, and `backup_config/` are persisted via volume mounts.
-> If you would rather not build locally, a prebuilt multi-architecture image (`linux/amd64` + `linux/arm64`) is published
+> Inside the container, FFmpeg and Node.js are provided by the image itself (installed via apt) — no need to mount the local `ffmpeg/`, `node/` directories;  
+> `config/`, `downloads/`, `logs/`, and `backup_config/` are persisted via volume mounts.  
+> If you would rather not build locally, a prebuilt multi-architecture image (`linux/amd64` + `linux/arm64`) is published  
 > on GHCR — see the "Pull the prebuilt multi-arch image (GHCR)" subsection of the "🐋 Docker Deployment" chapter below.
 
 ### Installing ffmpeg manually (Windows user guide)
 
-On Windows the app downloads ffmpeg from the official gyan.dev source at startup — **that is the only
-automatic route on Windows** (no mirror fallback is offered, because mirror artefacts have no official digest to check
-against). If the automatic install fails (usually gyan.dev unreachable, a proxy/firewall blocking it, or a
+On Windows the app downloads ffmpeg from the official gyan.dev source at startup — **that is the only  
+automatic route on Windows** (no mirror fallback is offered, because mirror artefacts have no official digest to check  
+against). If the automatic install fails (usually gyan.dev unreachable, a proxy/firewall blocking it, or a  
 SHA256 baseline mismatch), install it yourself in three steps:
 
-1. **Download the official zip**: <https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip>
-   To verify it yourself, compare against the official digest document for that same zip,
-   <https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256> (this is exactly what the
+1. **Download the official zip**: <https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip>  
+   To verify it yourself, compare against the official digest document for that same zip,  
+   <https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256> (this is exactly what the  
    automatic installer checks).
 2. **Take the `bin` folder out of the zip, put it in the app directory and rename it to `ffmpeg`**:
 
-| How you run the app | Required final layout |
-| --- | --- |
+| How you run the app              | Required final layout                  |
+| -------------------------------- | -------------------------------------- |
 | Downloaded release package (exe) | `DouyinLiveRecorder\ffmpeg\ffmpeg.exe` |
-| From source / single-file script | `<project root>\ffmpeg\ffmpeg.exe` |
+| From source / single-file script | `<project root>\ffmpeg\ffmpeg.exe`     |
 
-   - **Do not** leave it as `ffmpeg\bin\ffmpeg.exe` — the app adds only the `ffmpeg\` directory itself to the
-     lookup path and does not search sub-directories.
-   - Put `ffprobe.exe` from the same folder in there too (the release-package self-check requires both
-     ffmpeg and ffprobe to be present and runnable).
-3. **Verify**: run `ffmpeg -version` inside that `ffmpeg\` directory — a version banner means it works.
+- **Do not** leave it as `ffmpeg\bin\ffmpeg.exe` — the app adds only the `ffmpeg\` directory itself to the  
+  lookup path and does not search sub-directories.
+- Put `ffprobe.exe` from the same folder in there too (the release-package self-check requires both  
+  ffmpeg and ffprobe to be present and runnable).
+
+1. **Verify**: run `ffmpeg -version` inside that `ffmpeg\` directory — a version banner means it works.  
    Restart the app; the install took effect once `logs\streamget.log` no longer reports "ffmpeg is not installed.".
 
-Installing system-wide works equally well (`winget install Gyan.FFmpeg`, Chocolatey, or any build you trust) —
+Installing system-wide works equally well (`winget install Gyan.FFmpeg`, Chocolatey, or any build you trust) —  
 the app also looks the binary up on `PATH`.
 
-> Scope: **full** release packages already bundle ffmpeg, so normally nothing has to be installed; **lite**
-> packages and the single-file script do not, and need either the automatic install or the steps above.
-> On macOS the automatic install uses Homebrew; on Linux the order is `yum` → `apt` → the official month-end
-> build downloaded directly (verified against the asset digest published by `api.github.com`, which has to be
-> reachable) — install manually through your distribution if all three routes fail. For the Apple Silicon choice
+> Scope: **full** release packages already bundle ffmpeg, so normally nothing has to be installed; **lite**  
+> packages and the single-file script do not, and need either the automatic install or the steps above.  
+> On macOS the automatic install uses Homebrew; on Linux the order is `yum` → `apt` → the official month-end  
+> build downloaded directly (verified against the asset digest published by `api.github.com`, which has to be  
+> reachable) — install manually through your distribution if all three routes fail. For the Apple Silicon choice  
 > between the bundled build and a native one, see the FAQ below.
+
 
 ## 🎈 Supported Platforms
 
+|  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 **Domestic sites (37)**: Douyin | Kuaishou | Huya | Douyu | YY | Bilibili | Xiaohongshu | bigo | blued | NetEase CC | Qiandu Rebo | MaoerFM | Look Live | TwitCasting | Baidu | Weibo | Kugou | Huajiao | Liuxing | Acfun | Changliao | Inke | Yinbo | Zhihu | Haixiu | VV Planet | 17Live | LangLive | Piaopiao | 6Rooms | Lehai | Huamao | Taobao | JD | Migu | Lianjie | Laixiu
 
+|  |  |  |  |  |  |  |  |  |  |  |  |  |  |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 **Overseas sites (14)**: TikTok | SOOP (formerly AfreecaTV) | PandaTV | WinkTV | TTingLive (formerly Flextv) | PopkonTV | TwitchTV | LiveMe | ShowRoom | CHZZK | Shopee | YouTube | Faceit | Picarto
 
+|  |  |
+| --- | --- |
 **Douyu link formats (both domains share one recording pipeline)**: `https://www.douyu.com/8751648` | `https://m.douyu.com/8751648` (mobile). Trailing slashes (`.../8751648/`), query strings (`...?rid=8751648`, `...?dyshid=...`), the `http://` scheme and extra path segments are all accepted; alphanumeric room ids and share links are resolved back to the numeric room id before pulling the stream. A link with no room id, or an invalid one, produces an explicit error message (links are masked before they reach the logs).
-
 **Bilibili link formats (both domains share one recording pipeline)**: `https://live.bilibili.com/22747736` | `https://b23.tv/22747736` (mobile share domain, numeric room id; trailing slashes, query strings and the `http://` scheme are all accepted). Alphanumeric short codes (e.g. `https://b23.tv/ZyQrgYf`) are resolved to the real room id by following the 302 redirect (results are cached in-process, no repeated requests) before pulling the stream; a landing page that is not a Bilibili live room, or a link with no room id / an invalid one, produces an explicit error message (links are masked before they reach the logs).
-
 **Huya link formats (mobile share domain and desktop link share one recording pipeline)**: `https://www.huya.com/30764624` | `https://hy.fan/30764624` (mobile share domain, a purely numeric path segment is the room id; trailing slashes, query strings and the `http://` scheme are all accepted). Alphanumeric short codes (e.g. `https://hy.fan/JbmwoV`) are resolved to the real room id by following the 301 redirect (results are cached in-process, no repeated requests) and normalised to the desktop link before pulling the stream; a landing page that is not a Huya live room, or a link with no room id / an invalid one, produces an explicit error message (links are masked before they reach the logs).
 
 > Total of **51** platforms (Continuously adding platforms). Platform data-fetching functions are in `src/spider.py`, and stream-URL parsing is in `src/stream.py`.
 
+|  |  |  |  |  |
+| --- | --- | --- | --- | --- |
 **Danmaku recording support (5 platforms)**: Douyin Live | Douyu Live | Huya Live | Bilibili Live | TwitchTV
 
+|  |  |  |  |  |  |  |
+| --- | --- | --- | --- | --- | --- | --- |
 **Actual quality re-sampling and degradation alerts (7 platforms)**: Douyin | TikTok | Kuaishou | Huya | Douyu | Bilibili | NetEase CC
 
 ## 📁 Project Structure
@@ -174,7 +195,7 @@ DouyinLiveRecorder/
 ├── downloads/ · logs/ · backup_config/  # runtime output (git-ignored)
 ├── scripts/                    # run_gates · check_* · compile_po · sync_metadata · smoke_test · sync_version
 ├── tests/                      # pytest cases + frontend/*.mjs
-├── docs/                       # agent-reference · changelog · worklog
+├── docs/                       # agent-reference · changelog · gui-redesign · rust-acceleration · worklog
 ├── main.py / gui.py / web.py   # CLI / GUI / Web entry points
 ├── i18n.py · msg_push.py · build_exe.py
 ├── requirements.txt · pyproject.toml · uv.lock
@@ -187,6 +208,7 @@ DouyinLiveRecorder/
 > The full per-file tree is in [`CODE_WIKI_EN.md`](CODE_WIKI_EN.md) → "Directory Structure".
 
 ## ⚙️ Configuration
+
 
 ### Basic config (config/config.ini)
 
@@ -409,6 +431,7 @@ web_tray_icon =
 
 > `web_host` is `127.0.0.1` in the repo's default config (localhost access only). For Docker or LAN/public access, change it to `0.0.0.0`, and be sure to also enable `web_auth_enable` and set `web_password`.
 
+
 ### GUI interface config (config/config.ini)
 
 ```ini
@@ -484,6 +507,23 @@ https://www.douyin.com/user/MS4wLjABAAAA3kr2yA4aRD-sjf9cx8xkOH8Di3RjktpKcAvqIetp
 | `PYTHONIOENCODING` | Python output encoding | `utf-8` |
 | `TZ` | Timezone setting | `Asia/Shanghai` |
 | `TERM` | Terminal type | `xterm-256color` |
+
+### Project-specific environment variables
+
+> Beyond the generic variables above, the program also reads the following; values `1` / `true` / `yes` count as enabled (credential-type variables fall back to config or built-in defaults when left empty).
+
+| Variable | Description |
+| --- | --- |
+| `XHS_SESSION_SID` | Xiaohongshu app-side session sid; priority: environment variable > `config.ini [Cookie] xhs_session_sid` > built-in default |
+| `TIKTOK_GUEST_COOKIE` | TikTok guest cookie; priority: environment variable > `config.ini [Cookie] tiktok_guest_cookie` > built-in default |
+| `POPKONTV_APP_CREDENTIAL` | Overrides the PopkonTV app credential for rotation without code changes |
+| `DLR_JS_STRICT_HASH` | When enabled, a signing script whose SHA256 differs from the pinned value is refused (default warns only) |
+| `DLR_BACKUP_KEEP_SECRETS` | When enabled, configuration backups keep plaintext credentials (masked to `***` by default); only use when the backup destination is trusted |
+| `DOUYIN_WEB_ALLOW_INSECURE` | Escape hatch: lets the Web panel start and serve requests even with auth disabled / bound to a non-loopback address. **Not recommended** — only for deployments with their own network isolation |
+| `DOUYIN_WEB_ALLOW_INTERNAL_TARGET` | Escape hatch: lets `[Web]` proxy / SMTP / push addresses point at localhost or internal services (e.g. an ntfy colocated with the recorder). **Not recommended** |
+| `DOUYIN_SKIP_RUNTIME_CHECK` | Skips the Node.js runtime check and auto-install on `src` import, for tests / CI / static tooling |
+| `DLR_GUI_PARENT` | Marks the current process as the GUI parent (internal use, e.g. log archiving) |
+| `DLR_RUNTIME_SHA256` | Injects target runtime hashes by slot on the release path (JSON), taking priority over online values with a warning on conflict; for byte-exact reproduction |
 
 ## 🎬 Usage
 
@@ -568,6 +608,7 @@ Under Windows the console defaults to "minimize to system tray" (`web_minimize_t
 | LD | 流畅 | Low Definition, lowest quality |
 
 Supported platforms: Douyin, TikTok, Kuaishou, Huya, Douyu, Bilibili, NetEase CC. When a platform's actually delivered quality is lower than the configured quality, an automatic alert and flag are raised.
+
 
 ### Source selection (HLS/FLV)
 
@@ -694,6 +735,7 @@ docker run -d -v ./config:/app/config -v ./downloads:/app/downloads \
   "Quick start" instructions above stay as they are. Use the `docker run` line above for the GHCR image; on an arm64
   host the in-place compose build works just as well.
 
+
 ### Switch run mode
 
 `docker-compose.yaml` has three built-in services (recorder / web / gui) that you switch via profile without editing the file:
@@ -776,6 +818,15 @@ pip install -r requirements.txt
 pip install .[dev]
 ```
 
+### Local Rust extension build (optional)
+
+`src._dlr_core` is a PyO3 extension; when it is absent the Python side falls back to pure Python with no call-site changes, so normal use and packaged artifacts need no separate compilation. After changing `rust/`, rebuild:
+
+```bash
+pip install -e ".[build]"      # installs PyInstaller + maturin (the build backend) in one shot
+maturin develop --release      # compiles and installs src._dlr_core back into .venv
+```
+
 ### Code conventions
 
 ```bash
@@ -801,6 +852,8 @@ pytest
 > **Comment convention**: module/function docs uniformly use `#` line comments, not triple-quoted `"""` docstrings; functional multiline string literals (templates/SQL) use single quotes + line concatenation instead of `"""`.
 
 > **Five-tool quality gate**: this project uses `mypy` (src + tests) / `basedpyright` (local supplement) / `pytest` (0 warnings) / `ruff format --check` + `ruff check` / `ty check` jointly as a quality gate; all-green in CI is a prerequisite for merging. Pass counts and coverage follow the most recent gate output.
+
+> **One-shot gate entry point**: `python scripts/run_gates.py` runs every `--check` gate in the fixed order (non-zero exit if any fails); the coverage threshold is separately enforced by `python scripts/check_coverage.py`. Commands and tool versions follow [`AGENTS.md`](AGENTS.md) → "Formatting Commands".
 
 > **Test note**: `tests/test_web_api.py`'s symlink-related cases (`TestListFiles::test_broken_symlink_skipped` / `test_symlink_outside_skipped`) auto-`pytest.skip` in environments where real symlinks cannot be created (Windows without Developer Mode, some sandboxes) — this is normal and does not indicate a code defect.
 
@@ -843,6 +896,7 @@ python scripts/smoke_test.py -c scripts/smoke_web.json -r smoke_report.html -f h
 4. Update `README.md` and `CODE_WIKI.md`
 
 > Note: the danmaku subsystem and `src/spider.py` (video stream-URL parsing) are two parallel, decoupled abstractions; `spider.py` does not import `src/platforms`.
+
 
 ## ❓ FAQ
 
@@ -954,14 +1008,44 @@ This project is open-sourced under the [MITNC-1.0 License](LICENSE). Stars and F
 
 ## ⏳ Changelog
 
-### v4.8.0 (2026-11-07 ~ 2026-12-06) — PyO3 hotspot migration Phase 1 (Rust extension src._dlr_core + maturin build backend, six functions sunk, up to 8.52x) / quality-gate toolchain switched to Ruff 0.17.6 + ty 1.2.0 with the CI ty gate relocated to typecheck / NO_PROXY crash hardened on both sides (startup env normalization + explicit proxy resolution at every httpx construction site) / runtime compatibility extended to Python 3.15 and Node.js 26.13.0 / sectionless config backups no longer land as 0 bytes / sidebar preference-combo wheel mis-switch fixed / i18n four catalogs 1206 → 913 keys / platform count unified to 51 and metadata parity audit
 
-> This release (v4.8.0, 2026-11-07 ~ 12-06) is a "hotspot offload + toolchain generational change" cycle: ① **Rust acceleration landed** - a new PyO3 extension `src._dlr_core` (abi3-py314, one artifact covering 3.14/3.15) plus the maturin build backend, six functions sunk with a pure-Python fallback when the extension is missing and zero call-site changes, a 1006-case differential locking semantics, and no performance baseline regressing (up to 8.52x); ② **quality-gate toolchain replaced** - black / isort taken over by Ruff 0.17.6 (format + import order + E9/F821/F811/I), a new ty 1.2.0 type gate, and CI's `ty check` relocated from the ruff-only static job to the dependency-complete typecheck job; ③ **NO_PROXY crash hardened on both sides** - startup process-env normalization plus `trust_env=False` with explicit environmental-proxy resolution at every httpx construction site; ④ **compatibility range and doc parity** - runtime declarations extended to Python 3.15 / Node.js 26.13.0, platform count unified to 51, i18n four catalogs and metadata reconciled; ⑤ **defect close-out** - sectionless config backups no longer land as 0 bytes, the sidebar preference-combo wheel no longer mis-switches, and the CI ty false reds are eradicated. **There are behavior changes and dependency-surface changes (developer toolchain, build backend, proxy env-var semantics)**, see the dedicated sections below. Full root-cause analysis and verification are in [CODE_WIKI.md](CODE_WIKI.md).
+### v4.9.0 (2026-12-08 ~ 2026-12-21) — three Rust down-shifts (Tars decoding / SSRF aton / X-Bogus byte ops, 1825 differential cases) / live-link admission moved to DNS-label-boundary matching with unified dispatch / JS engine unified on exejs (PyExecJS removed) / monitoring list maintained dynamically with room state / license unified to MITNC-1.0 with single-source metadata reconciliation / repo-wide comment audit drops the 13% density floor / maturin joins the build extra with CI self-proof
+
+> This release (v4.9.0, 2026-12-08 ~ 12-21) is a "further hotspot offload + unified admission + metadata close-out" cycle: ① **Rust acceleration expanded** — three down-shifts added: `decode_hy_push` (high-level Tars decoding), `ipv4_from_aton` (SSRF aton arithmetic), and `_xbogus` RC4 + custom base64; four new exports plus `.pyi` sync, the differential suite grown to 1825 cases, mutation verification ×3, and live-URL verification (Huya danmaku WSS / HLS probe / Douyin resolution); ② **admission and dispatch unified** — `PLATFORM_HOST` / `OVERSEAS_PLATFORM_HOST` moved to DNS-label-boundary + parent-domain entries, config-line URLs text-cleaned, the Douyin `web_rid` taken from `urlsplit().path` (adding the `www.douyin.com/root/live/<id>` form), and Shopee regional sites covered by dispatch; ③ **recording pipeline** — the continuous-monitoring list is now maintained dynamically with room state (`monitor_url_set` / `recording_url_set` + recording start/end hooks), with rooms added back after going offline and re-pulled by the main loop; ④ **dependencies and compliance** — the JS engine unified on exejs (PyExecJS fallback and stubs removed), the license changed from MIT to MITNC-1.0, PKG-INFO moved to `License-Expression` and the conflicting MIT classifier removed; ⑤ **engineering close-out** — `sync_metadata.py --check` gained a PKG-INFO embedded-README comparison wired into gate / pre-commit / CI, the repo-wide comment audit removed the 13% density floor, and `maturin` was added explicitly to the `build` extra with CI self-proof. **There is a license-scope change (MIT → MITNC-1.0) and a dependency-surface change (PyExecJS removed from runtime, 18 → 17 entries)**; see the dedicated sections below. Full root-cause analysis and verification are in [CODE_WIKI.md](CODE_WIKI.md).
+
+**✨ New Features / Improvements**
+- **Three Rust down-shifts**: `decode_hy_push` (high-level Huya Tars decoding, single export with no cursor class exposed), `ipv4_from_aton` (SSRF aton pure-arithmetic subset, unified in `stream_select` / `web_config`), and `_xbogus` RC4 + custom base64; `core_version()` aligned with `rust/Cargo.toml` at 4.9.0, with a pure-Python fallback when the extension is absent and no call-site changes.
+- **Dynamic monitoring list**: new `monitor_url_set` / `recording_url_set` and `mark_recording_started` / `mark_recording_ended` hooks; rooms already live and recording are removed from monitoring and added back after going offline for the main loop to re-pull, with `monitoring` derived from the list length.
+- **Build and packaging chain completed**: `maturin>=1.9,<2.0` explicitly added to the `build` extra (same source as `[build-system] requires`), so `pip install -e ".[build]"` installs everything at once; CI publish/package jobs each add a `python -m maturin --version` self-proof step.
+
+**⚠️ Breaking Changes / Behavior Changes**
+- **License changed from MIT to MITNC-1.0** (MIT + NO CLAUDE, adding an Excluded Party exclusion and a TDM opt-out clause), tightening the grant scope; `PKG-INFO` uses `License-Expression: LicenseRef-MITNC-1.0` and drops the PEP 639-conflicting MIT classifier.
+- **JS engine unified on exejs**: the PyExecJS fallback in `src/spider.py` / `src/utils.py` and the `typings/execjs/` stubs are removed; `ProgramError` stays public and maps to `ExejsProgramError`.
+- **Comment density floor removed**: the `check_annotations.py --min-density` flag is removed and density becomes statistics-only; AGENTS changes "comments may only be added" to "may be deleted or rewritten with permission", with `--baseline` required to prove only comments changed.
+
+**📦 Dependency Changes**
+- **Runtime -1**: PyExecJS removed (18 → 17 entries), leaving `exejs` as the only JS engine; egg-info / uv.lock regenerated accordingly.
+- **Build dependency +1**: `maturin>=1.9,<2.0` added to the `build` extra; the Rust crate's `unicode-normalization` dependency does not enter `requirements.txt`.
+
+**🛠️ Repo Maintenance & Docs**
+- Single-source metadata reconciliation: `sync_metadata.py --check` gained a PKG-INFO embedded-README comparison (drift → exit 1), wired into the AGENTS gate block / pre-commit / CI; `README.md` is byte-for-byte aligned with PKG-INFO's embedded body.
+- Repo-wide comment audit (263 files / 28,526 comment lines): pure-history notes, duplicate blocks and tombstone comments removed along with 5 size annotations in `build_exe.py`, with AST fully equivalent.
+- Bilingual CODE_WIKI module-by-module overview (8 modules / 32 entries) and archive volumes synced through 2026-12-21.
+
+**🧪 Tests & Verification**
+- Differential and mutation: 1825 Rust differential cases green, mutation verification ×3 (Tars boundary / aton range / xbogus alphabet) effects matching exactly, `cargo test --no-default-features` 8 passed.
+- Gate readings: `run_gates.py` 11/11 green; full `pytest` 6631 passed / 16 skipped (8 `test_ci_retry_action.py` cases are this host's no-WSL-distribution environment items, 2026-12-20); coverage 85.03% (67 modules meeting thresholds); mypy clean across 251 files on both platforms, basedpyright 0/0/0, `ty check` All checks passed.
+- Live / end-to-end: Huya `https://www.huya.com/660000` danmaku WSS returned an `online` frame, the public HLS `https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8` passed validation, and Douyin `https://live.douyin.com/745964462470` resolved with a successful danmaku handshake.
+
+
+### v4.8.0 (2026-11-07 ~ 2026-12-06) — PyO3 hotspot migration Phase 1 (Rust extension src._dlr_core + maturin build backend, six functions sunk, up to 8.52x) / quality-gate toolchain switched to Ruff 0.17.6 + ty 1.2.0 with the CI ty gate relocated to typecheck / NO_PROXY crash hardened on both sides (startup env normalization + explicit proxy resolution at every httpx construction site) / runtime compatibility extended to Python 3.15 and Node.js 26.14.0 / sectionless config backups no longer land as 0 bytes / sidebar preference-combo wheel mis-switch fixed / i18n four catalogs 1206 → 913 keys / platform count unified to 51 and metadata parity audit
+
+> This release (v4.8.0, 2026-11-07 ~ 12-06) is a "hotspot offload + toolchain generational change" cycle: ① **Rust acceleration landed** - a new PyO3 extension `src._dlr_core` (abi3-py314, one artifact covering 3.14/3.15) plus the maturin build backend, six functions sunk with a pure-Python fallback when the extension is missing and zero call-site changes, a 1006-case differential locking semantics, and no performance baseline regressing (up to 8.52x); ② **quality-gate toolchain replaced** - black / isort taken over by Ruff 0.17.6 (format + import order + E9/F821/F811/I), a new ty 1.2.0 type gate, and CI's `ty check` relocated from the ruff-only static job to the dependency-complete typecheck job; ③ **NO_PROXY crash hardened on both sides** - startup process-env normalization plus `trust_env=False` with explicit environmental-proxy resolution at every httpx construction site; ④ **compatibility range and doc parity** - runtime declarations extended to Python 3.15 / Node.js 26.14.0, platform count unified to 51, i18n four catalogs and metadata reconciled; ⑤ **defect close-out** - sectionless config backups no longer land as 0 bytes, the sidebar preference-combo wheel no longer mis-switches, and the CI ty false reds are eradicated. **There are behavior changes and dependency-surface changes (developer toolchain, build backend, proxy env-var semantics)**, see the dedicated sections below. Full root-cause analysis and verification are in [CODE_WIKI.md](CODE_WIKI.md).
 
 **✨ New Features / Improvements**
 - **PyO3 hotspot migration Phase 1**: a new `rust/` crate (abi3-py314, one artifact covering 3.14/3.15, `rust-toolchain.toml` pinned to 1.100.1) and the `src/_dlr_core.pyi` type stub; six functions (URL matching / normalization) sunk, with a urlsplit 3.14 replica subset inside the crate (bracket mismatches, IPv4 in brackets, IPvFuture, NFKC injection and other invalid forms rejected at construction time) and an rstr character-class translator; when `_dlr_core_mod` is absent the Python dispatch headers fall back to the pure-Python bodies, leaving call sites untouched.
 - **Build and packaging chain wired to the extension**: `[build-system]` switched to maturin and `[tool.maturin]` reconciled against the former setuptools distribution surface (the baseline wheel's 80 entries are all present, the only addition being `src/_dlr_core.pyd`); CI gains a `rust-ext` job (forces the extension build, then runs the differential and `cargo test`; included in ci-summary); the Dockerfile build stage bootstraps rustup, builds a wheel via pip and extracts the `.so`, while the runtime stage merges `/app/src`; `build_exe.py`'s `hidden_common` explicitly collects `src._dlr_core`.
-- **Runtime compatibility extended to Python 3.15 / Node.js 26.13.0**: declarations, dual CI matrices, dual Docker build args and regression locks cover both the old and the new ends.
+- **Runtime compatibility extended to Python 3.15 / Node.js 26.14.0**: declarations, dual CI matrices, dual Docker build args and regression locks cover both the old and the new ends.
 - **Type-gate generational change**: Ruff 0.17.6 takes over from black / isort (`ruff format` + `ruff check --select E9,F821,F811,I`), and a new ty 1.2.0 type gate suppresses per line with a stated reason (`[tool.ty.environment]` pins python 3.14 / win32, the scan surface excludes the same set as mypy); `.pre-commit-config.yaml` and the `ci.yml` constants switch in the same batch, and Pytype is recorded only as a note (upstream rejects Python >3.12) rather than entering the executable gates.
 
 **🐛 Fixes**
