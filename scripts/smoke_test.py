@@ -122,6 +122,11 @@ def _validate_check_item(item: object, index: int, path: str) -> CheckConfig:
     # 定位信息优先用配置作者自己写的 name，退化到 path/url，再退化到数组下标：
     # 「第 3 条的 headers 写成了字符串」必须一眼能定位，不能只说「类型不对」。
     label = typed.get("name") or typed.get("path") or typed.get("url") or f"checks[{index}]"
+    # url/path/method 同样必须在发请求前校验为 string：_resolve_url 的 startswith / rstrip 与
+    # run_check 的 method_raw.upper() 遇到非 string 会抛裸 AttributeError（rc=1 而非契约 rc=2）。
+    for key in ("url", "path", "method"):
+        if key in typed and typed[key] is not None and not isinstance(typed[key], str):
+            raise ValueError(f"冒烟配置 {label} 的 {key!r} 是 {_json_type(typed[key])}，期望 JSON string: {path}")
     for key, allowed, expect_shape in _SHAPE_REQUIREMENTS:
         if key not in typed:
             continue

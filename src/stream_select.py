@@ -193,6 +193,9 @@ _GET_RECHECK_JITTER = 0.7
 # 测试可将 _PROBE_MIN_HOST_INTERVAL 置 0 关闭节流。
 _PROBE_MIN_HOST_INTERVAL = 0.35
 _PROBE_THROTTLE_JITTER = 0.4
+# 同 host 排队等待的硬上限（秒）：并发房间都挤在同一 host 时，按预计发出时刻顺延的等待会
+# 线性累积；封顶后单次调用最多等这么久，避免录制线程被节流器无限期挂住。
+_PROBE_MAX_HOST_WAIT = 5.0
 _probe_last_seen: dict[str, float] = {}
 _probe_throttle_lock = threading.Lock()
 
@@ -219,7 +222,7 @@ def _throttle_probe(url: str) -> None:
             _probe_last_seen.pop(stale_host, None)
         last = _probe_last_seen.get(host, 0.0)
         if now - last < min_gap:
-            wait = min_gap - (now - last)
+            wait = min(min_gap - (now - last), _PROBE_MAX_HOST_WAIT)
         _probe_last_seen[host] = now + wait  # 登记预计发出时刻，排队中的后续探针据此排队
     if wait > 0:
         time.sleep(wait)
@@ -751,9 +754,9 @@ def _probe_hls_segment(
         if not media_lines:
             return True  # 空列表（直播刚结束/未推流）——无分片可探，维持列表可达结论
         seg_line = media_lines[-1]
-        is_media = seg_line.endswith((".ts", ".mp4", ".m4s")) or any(
-            ext + "?" in seg_line for ext in (".ts", ".mp4", ".m4s")
-        )
+        # 先剥 query/fragment 再判扩展名：原实现按子串 `.ts?` 匹配，非分片行只要查询串里
+        # 出现该片段也会被当成媒体分片。
+        is_media = urlsplit(seg_line).path.lower().endswith((".ts", ".mp4", ".m4s"))
         if not is_media:
             return True  # 非标准分片行（加密/自定义格式）——解析不出，保守放行
         seg_url = urljoin(media_url, seg_line)
@@ -1484,9 +1487,12 @@ def select_source_url(
         if usable and record_url_enabled:
             logger.warning(i18n.tr("HLS/FLV 全部候选校验失败，尝试 record_url 兜底"))
 
+        if record_url_enabled and _is_h265(record_url_str) and not h265_copy_ok:
+            # h265 过滤必须同样覆盖 record_url 末位通道（M-13）：保存格式不支持 HEVC 直拷时
+            # 与常规序列同判据剔除，否则 record_url 会绕过过滤把 h265 交给 ffmpeg。
+            logger.warning(i18n.tr("record_url 含 h265 编码，且无 HLS/FLV 兜底可用"))
+            record_url_enabled = False
         if record_url_enabled:
-            if _is_h265(record_url_str):
-                logger.warning(i18n.tr("record_url 含 h265 编码，且无 HLS/FLV 兜底可用"))
             # `not in security_rejected` 把安全拒绝挡在两条交付路径之外：复用分支若只判
             # `record_url_str in probed`，「同址探过、结论 False」会被无条件交付，而抖音/
             # TikTok/网易CC 的 record_url 恒等于 m3u8_url 或 flv_url，该分支极易命中。

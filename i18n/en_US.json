@@ -434,7 +434,7 @@
   "直播间配置行解析失败（已跳过该行）: {line} - {err}": "Failed to parse a live room config line (skipped): {line} - {err}",
   "B站房间信息获取失败（下轮重试）: url={url} - {type_name}: {e}": "Failed to fetch Bilibili room info (will retry): url={url} - {type_name}: {e}",
   "B站接口返回异常 code={code}（疑似风控/签名失效），本轮跳过": "Bilibili API returned an abnormal code={code} (possibly risk control or invalid signature), skipping this round",
-  "SMTP 服务器不支持 STARTTLS，本次将以明文发送邮箱授权码（存在被窃听风险，建议在配置中改为启用 SSL 加密）: {type_name}": "The SMTP server does not support STARTTLS; the mailbox authorization code will be sent in plaintext this time (risk of eavesdropping — consider enabling SSL encryption in the configuration): {type_name}",
+  "SMTP 服务器不支持 STARTTLS，已中止本次发送（拒绝明文传输邮箱授权码，建议在配置中启用 SSL 加密）: {type_name}": "The SMTP server does not support STARTTLS; sending aborted (refusing to transmit the mailbox authorization code in plaintext — enable SSL encryption in the configuration): {type_name}",
   "未知错误": "Unknown error",
   "YY 标题补取失败（不影响取流）: {type_name}": "Failed to fetch the YY title (does not affect stream fetching): {type_name}",
   "[{record_name}] 转码任务提交失败（{type_name}）: {e}": "[{record_name}] Failed to submit the transcoding task ({type_name}): {e}",

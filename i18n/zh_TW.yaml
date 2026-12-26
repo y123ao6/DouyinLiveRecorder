@@ -491,7 +491,7 @@
 '直播间配置行解析失败（已跳过该行）: {line} - {err}': '直播間設定行解析失敗（已跳過該行）: {line} - {err}'
 'B站房间信息获取失败（下轮重试）: url={url} - {type_name}: {e}': 'B站房間資訊獲取失敗（下輪重試）: url={url} - {type_name}: {e}'
 'B站接口返回异常 code={code}（疑似风控/签名失效），本轮跳过': 'B站介面返回異常 code={code}（疑似風控/簽名失效），本輪跳過'
-'SMTP 服务器不支持 STARTTLS，本次将以明文发送邮箱授权码（存在被窃听风险，建议在配置中改为启用 SSL 加密）: {type_name}': 'SMTP 伺服器不支援 STARTTLS，本次將以明文傳送信箱授權碼（存在被竊聽風險，建議在設定中改為啟用 SSL 加密）: {type_name}'
+'SMTP 服务器不支持 STARTTLS，已中止本次发送（拒绝明文传输邮箱授权码，建议在配置中启用 SSL 加密）: {type_name}': 'SMTP 伺服器不支援 STARTTLS，已中止本次傳送（拒絕明文傳輸信箱授權碼，建議在設定中啟用 SSL 加密）: {type_name}'
 '未知错误': '未知錯誤'
 'YY 标题补取失败（不影响取流）: {type_name}': 'YY 標題補取失敗（不影響取流）: {type_name}'
 '[{record_name}] 转码任务提交失败（{type_name}）: {e}': '[{record_name}] 轉碼任務提交失敗（{type_name}）: {e}'

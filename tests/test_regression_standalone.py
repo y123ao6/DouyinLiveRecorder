@@ -319,6 +319,12 @@ class TestUntrustedStreamTargetGuard:
             "http://100.64.0.1/x.flv",
             "http://metadata.tencentyun.com/latest/meta-data/",
             "http://box.local/x.flv",
+            # CODE_REVIEW_2026-12-26 S-02：尾点归一 + 主线内部名清单同步
+            "http://127.0.0.1./x.flv",
+            "http://localhost./x.flv",
+            "http://metadata.google.internal./x",
+            "http://service.home.arpa/x.flv",
+            "http://printer.local./x.flv",
         ],
     )
     def test_untrusted_targets_get_a_reason(self, url: str) -> None:

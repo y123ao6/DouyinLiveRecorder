@@ -377,11 +377,13 @@ class BilibiliDanmaku(DanmakuBase):
                     )
         elif cmd == "SUPER_CHAT_MESSAGE":
             data = obj.get("data")
-            if data:
+            if data and isinstance(data, dict):
+                user_info = data.get("user_info")
+                user_name = str(user_info.get("uname", "")) if isinstance(user_info, dict) else ""
                 self._emit(
                     DanmakuMessage(
                         type=DanmakuMessageType.SUPER_CHAT,
-                        user_name=str(data.get("user_info", {}).get("uname", "")),
+                        user_name=user_name,
                         message=str(data.get("message", "")),
                         data=data,
                         color="#FFFFFF",

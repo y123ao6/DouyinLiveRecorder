@@ -314,7 +314,7 @@ const hC = (e, t, n=!1) => {
 const Rm = oC(cC);
 const s = Rm(r);
 
-pC = e => {
+const pC = e => {
     let t = Object.keys(e).sort().map(n => {
         function r(s) {
             return Array.isArray(s) ? s.join(",") : typeof s === "object" ? JSON.stringify(s) : s
@@ -329,7 +329,7 @@ pC = e => {
 
 // final encryption function
 let CryptoJS = null;
-lm_s_key = atob('ZGQ0NmRiYjQ0MmI2ZTRiYTgxN2Q2MzQ3ZDJkZGY0OTM=');
+const lm_s_key = atob('ZGQ0NmRiYjQ0MmI2ZTRiYTgxN2Q2MzQ3ZDJkZGY0OTM=');
 function requestSign(signParams, cryptoJSPath) {
   let sKey = Object.keys(signParams).sort().map(key => {
     function getValue(val) {
@@ -374,7 +374,7 @@ function sign(videoid, cryptoJSPath, platform='web'){
     // data_i / fake lm_s_sign / signParams / final lm_s_sign），已全部删除——签名脚本经 node 子进程
     // 执行、stdout 会被父进程捕获，sKey 是签名素材、signParams 含完整请求参数，扩散进日志即泄面。
     // 需要调试时请临时加回并自行承担脱敏责任，勿回填真实会话素材（同上 L-24 口径）。
-    data_i = {
+    const data_i = {
         ...data_e,
         _time: new Date().valueOf(),
         thirdchannel: 6,
@@ -409,14 +409,14 @@ function sign(videoid, cryptoJSPath, platform='web'){
     }#
     //result: <REDACTED>  // 形态：32 位十六进制 MD5，即上面这组入参经 requestSign() 得到的 lm_s_sign
     */
-    signParams = {
+    const signParams = {
         "alias": "liveme",
         "tongdun_black_box": "",
         "os": platform,
         ...data_i
     }
     lm_s_sign = requestSign(signParams, cryptoJSPath);
-    data = {
+    const data = {
         ...signParams,
         lm_s_sign
     }

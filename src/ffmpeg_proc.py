@@ -105,8 +105,11 @@ def _stage_budget(deadline: float, stages_left: int) -> float:
 
 # 分级终止 ffmpeg 子进程 proc（写 q / SIGINT → terminate → kill），timeout 为总等待秒数
 # （三段按剩余预算分摊）；返回进程是否已退出。多处复用，故收敛成一处避免逻辑漂移。
-# 默认值与 _TERMINATE_TIMEOUT_SECONDS 同源（清理总预算按它配平，见 _cleanup_wait_budget）。
-def _terminate_ffmpeg_process(proc: subprocess.Popen[bytes], timeout: int = int(_TERMINATE_TIMEOUT_SECONDS)) -> bool:
+# timeout 默认在调用时解析 _TERMINATE_TIMEOUT_SECONDS（不在导入期固化），保证运行时改常量
+# 与 _cleanup_wait_budget 读到的仍是同一份超时口径。
+def _terminate_ffmpeg_process(proc: subprocess.Popen[bytes], timeout: int | None = None) -> bool:
+    if timeout is None:
+        timeout = int(_TERMINATE_TIMEOUT_SECONDS)
     if proc.poll() is not None:
         return True
     deadline = time.monotonic() + max(float(timeout), _MIN_STAGE_WAIT_SECONDS * 3)

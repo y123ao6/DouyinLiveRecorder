@@ -31,6 +31,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       # 仍为浮动标签：见文件头「重新启用前置条件」①，自动触发恢复前必须先钉 SHA。
       - uses: usthe/issues-translate-action@v2.7

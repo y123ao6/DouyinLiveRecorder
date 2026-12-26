@@ -563,8 +563,15 @@ def _percent(file_data: CoverageData) -> float:
     # （list/dict/None），旧写法在这里抛 ValueError/TypeError，进程以 rc=1 + Traceback 结束。
     # 而 rc=1 在本门禁契约里专指「有模块低于阈值」——真相是门禁拿到一份读不了的报告，
     # 排障方向整体错掉（文件头的分级：判不了 → rc=2）。
-    summary = cast(CoverageData, file_data.get("summary", {}))
-    raw = cast(object, summary.get("percent_covered", 0.0))
+    summary = file_data.get("summary", {})
+    if not isinstance(summary, dict):
+        print(
+            f"ERROR: 门禁自身失效：coverage 报告里的 summary 不是对象（{type(summary).__name__}），无法读取覆盖率",
+            file=sys.stderr,
+        )
+        print(f"       读数读不出来不等于 0%，也绝不等于达标。{NO_DATA_HINT}", file=sys.stderr)
+        sys.exit(2)
+    raw = cast(object, cast(CoverageData, summary).get("percent_covered", 0.0))
     try:
         return float(cast(float, raw))
     except (ValueError, TypeError) as exc:

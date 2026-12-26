@@ -102,6 +102,9 @@ class DanmakuCollector:
         # 时序下都保留更准确的 reason：用户主动停 → stop() 先投（「采集停止」）；意外掉线 →
         # _on_close 先投（真实关闭原因），随后路径的补报才是冗余侧。
         self._room_closed_reported = False
+        # 首投生效标记的互斥锁：stop()（主线程）/ _run 外层 except（采集线程）/ _on_close（事件循环线程）
+        # 三处分处不同线程，无锁 check-then-set 会让 room_closed 双投（M-12）。
+        self._closed_report_lock = threading.Lock()
         self._msg_count = 0
         # danmaku.start() 的任务引用：run_until_complete(协程) 会把协程包成任务却不留引用，
         # _shutdown 想取消也拿不到 → 只能 loop.stop() 硬切（stderr 刷「Task was destroyed but
@@ -223,12 +226,13 @@ class DanmakuCollector:
         self._srt_writer = None
         self._thread = None
         self._started = False
+        # 回滚后允许再次 start()->stop()：不复位会让重试后的 stop() 在入口早退、泄漏采集线程/SRT 句柄（M-12）。
+        self._stop_called = False
         if room_registered:
             hub = self._monitor_hub()
             # 首投生效：启动失败回滚后随后的 stop() 不再重复投「采集停止」。
-            if hub is not None and not self._room_closed_reported:
+            if hub is not None and self._mark_room_closed_reported():
                 hub.room_closed(self._room_name, close_reason)
-                self._room_closed_reported = True
 
     # join 一个「从未成功 start()」的 Thread 会先抛 RuntimeError: cannot join thread before it is
     # started，而本类两处 join 都排在 self._srt.close() 之前——异常一逃就跳过收尾。
@@ -261,10 +265,9 @@ class DanmakuCollector:
         # 上报 closed 会让面板出现一条「从未上线就离线」的无主事件（与本文件上方
         # 「只上报已注册房间」的自述相悖）。
         hub = self._monitor_hub()
-        if hub is not None and not self._room_closed_reported and self._started:
+        if hub is not None and self._started and self._mark_room_closed_reported():
             # reason 文案经 i18n——面板非中文语言下混入简中
             hub.room_closed(self._room_name, i18n.tr("采集停止"))
-            self._room_closed_reported = True
         if not self._started:
             # 未启动也要尝试关 SRT（空文件）
             if self._srt is not None:
@@ -491,11 +494,9 @@ class DanmakuCollector:
                     e=utils.mask_credentials(f"{type(e).__name__}: {e}"),
                 )
             )
-            if not self._room_closed_reported:
-                hub = self._monitor_hub()
-                if hub is not None:
-                    hub.room_closed(self._room_name, i18n.tr("采集停止"))
-                    self._room_closed_reported = True
+            hub = self._monitor_hub()
+            if hub is not None and self._mark_room_closed_reported():
+                hub.room_closed(self._room_name, i18n.tr("采集停止"))
         finally:
             logger.debug(
                 i18n.tr(
@@ -630,9 +631,8 @@ class DanmakuCollector:
         hub = self._monitor_hub()
         # 首投生效：意外掉线时本回调先于 stop() 触发，真实关闭原因由这里带上；
         # 主动停止时 stop() 已先投「采集停止」，本回调即重复侧，不再补第二条 closed 事件。
-        if hub is not None and not self._room_closed_reported:
+        if hub is not None and self._mark_room_closed_reported():
             hub.room_closed(self._room_name, reason)
-            self._room_closed_reported = True
         logger.debug(
             i18n.tr(
                 "[弹幕采集]{cls_name} 连接关闭: {reason}",
@@ -640,6 +640,14 @@ class DanmakuCollector:
                 reason=reason,
             )
         )
+
+    def _mark_room_closed_reported(self) -> bool:
+        # 首投生效的原子判定：返回 True 表示本次调用获得上报权（并把标记置真）。
+        with self._closed_report_lock:
+            if self._room_closed_reported:
+                return False
+            self._room_closed_reported = True
+            return True
 
     # 只读属性：本次采集已写入的弹幕条数。
     @property

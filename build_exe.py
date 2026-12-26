@@ -1122,10 +1122,17 @@ def _verify_gpg_artifact(
         )
     # 异常面扩到 ValueError/TypeError：malformed URL（含 scheme 缺失）与「条目里塞了非字符串」
     # 都属「这份签名配置本身不可用」，处置与网络失败一致，不得升级成构建崩溃。
+    # 签名档 URL 同样必须过 https/主机白名单：它也是构建机取数入口，表被改坏/注入内网时
+    # 仅校验清单 URL 会让这处成为绕过主机门的 SSRF 通道。
     # 本处需要 as 绑定来打异常类型，故按 AGENTS.md 的例外写回带括号形态（PEP 758 无括号形式不支持 as）。
     try:
+        if not _pin_source_url_allowed(sig_url):
+            raise ValueError(f"签名文件 URL 未过 https/主机白名单: {sig_url}")
         with urllib.request.urlopen(sig_url, timeout=60) as resp:
-            sig_path.write_bytes(resp.read())
+            _sig_bytes = resp.read(_PIN_RESPONSE_MAX_BYTES + 1)
+        if len(_sig_bytes) > _PIN_RESPONSE_MAX_BYTES:
+            raise ValueError(f"签名文件响应超过 {_PIN_RESPONSE_MAX_BYTES} 字节上限")
+        sig_path.write_bytes(_sig_bytes)
     except (OSError, ValueError, TypeError) as e:
         return _skip_or_fail(
             f"取不到 {sig_url} 的签名文件：{type(e).__name__}: {e}", "（发布路径 fail-closed，已终止构建）"
@@ -1469,6 +1476,9 @@ def _pin_source_is_adoptable(entry: dict[str, str]) -> bool:
 # 「表被改坏/被注入内网或云元数据地址后构建机照拉不误」的形态（2026-11-01 Mimosa SSRF 提示采纳）。
 # 只认 https + 白名单主机；tests/test_build_exe.py::_ALLOWED_HOSTS 是同源静态锁，新增主机两处同改。
 _PIN_SOURCE_ALLOWED_HOSTS = frozenset({"www.gyan.dev", "evermeet.ca", "github.com", "api.github.com", "nodejs.org"})
+# 在线清单 / 签名档 / 版本索引的响应体积上限（M-09）：这些取数无上限时，超大或高压缩比响应会先
+# 兑现进构建机内存；清单与签名正常仅 KB~MB 级，16 MiB 留足余量。
+_PIN_RESPONSE_MAX_BYTES = 16 * 1024 * 1024
 
 
 def _pin_source_url_allowed(url: str) -> bool:
@@ -1544,10 +1554,12 @@ def _parse_monthly_releases(raw_text: str, glob: str, slot: str) -> dict[str, st
     # 资产按形态匹配后选**最高稳定代次**：0 个说明标签内容变了；命中的资产名不带 `-gpl-<代次>` 后缀
     # 说明 glob 放得太宽；同一代次多份说明无法消解歧义——三种都宁可回退也不猜（猜错一次就把「判据」
     # 钉到别的资产上）。
+    raw_assets = release.get("assets")
+    # GitHub API 可能返回 assets: null（非列表）：.iter 直接遍历会抛 TypeError 穿透 adopt 回退层、
+    # 中断整条构建（M-21）；按空列表处理交给下方「匹配 0 个资产」的既有回退分支。
+    assets = raw_assets if isinstance(raw_assets, list) else []
     candidates = [
-        asset
-        for asset in release.get("assets", [])
-        if isinstance(asset, dict) and fnmatch.fnmatchcase(str(asset.get("name", "")), glob)
+        asset for asset in assets if isinstance(asset, dict) and fnmatch.fnmatchcase(str(asset.get("name", "")), glob)
     ]
     if not candidates:
         print(f"[build][warn] 槽位 {slot} 在 {tag} 下按 {glob} 匹配到 0 个资产，本次不参与判定")
@@ -1605,13 +1617,15 @@ def _fetch_online_pin(entry: dict[str, str], slot: str) -> str:
     if not url or (asset_tpl and not asset):
         return ""
     if not _pin_source_url_allowed(url):
-        # 在线层唯一的取数咽喉：清单 URL 未过 https/主机白名单 = 表被改坏/被注入，按「本次不参与
-        # 判定」处置并回退内置表（与拉取失败同档，不终止构建——配置错误不是完整性告警）。
+        # 清单 URL 未过 https/主机白名单 = 表被改坏/被注入，按「本次不参与判定」处置并回退内置表
+        # （与拉取失败同档，不终止构建——配置错误不是完整性告警）；签名档 URL 同门见 _verify_gpg_artifact。
         print(f"[build][warn] 槽位 {slot} 的在线清单 URL 未过 https/主机白名单（{url}），本次不参与判定")
         return ""
     try:
         with urllib.request.urlopen(url, timeout=_pin_fetch_timeout()) as resp:
-            raw = resp.read()
+            raw = resp.read(_PIN_RESPONSE_MAX_BYTES + 1)
+        if len(raw) > _PIN_RESPONSE_MAX_BYTES:
+            raise ValueError(f"在线清单响应超过 {_PIN_RESPONSE_MAX_BYTES} 字节上限")
     # 加括号是 PEP 758 的硬性要求（无括号形式不能带 `as` 绑定），即本仓「需要 as 绑定时回退加括号」约定的适用处。
     except (OSError, ValueError) as e:
         # 超时 / DNS / TLS / 4xx-5xx 都归到「本次拉不到」：URLError 与 HTTPError 都是 OSError
@@ -1901,6 +1915,35 @@ def _assert_no_release_temp_residue() -> None:
         )
 
 
+# Windows node zip 安全解包上限与白名单校验：成员必须全部位于解包根目录内，禁止绝对路径、
+# `..` 路径段、符号链接与超量解压（与 ffmpeg 侧逐成员校验/解压上限防御口径对齐）。
+_NODE_ZIP_MAX_MEMBERS = 10000
+_NODE_ZIP_MAX_TOTAL_BYTES = 512 * 1024 * 1024
+
+
+def _extract_node_zip(archive: Path, dest: Path, root_name: str) -> None:
+    prefix = root_name.rstrip("/") + "/"
+    total_bytes = 0
+    with zipfile.ZipFile(archive) as zf:
+        infos = zf.infolist()
+        if len(infos) > _NODE_ZIP_MAX_MEMBERS:
+            raise ValueError(f"Node.js zip 成员数超过上限 {_NODE_ZIP_MAX_MEMBERS}")
+        for info in infos:
+            name = info.filename.replace("\\", "/")
+            parts = name.split("/")
+            if name.startswith("/") or ".." in parts or (len(parts[0]) == 2 and parts[0][1] == ":"):
+                raise ValueError(f"Node.js zip 成员路径越界：{info.filename}")
+            if not name.startswith(prefix):
+                raise ValueError(f"Node.js zip 成员不在预期根目录 {prefix} 内：{info.filename}")
+            if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+                raise ValueError(f"Node.js zip 含符号链接成员：{info.filename}")
+            total_bytes += info.file_size
+            if total_bytes > _NODE_ZIP_MAX_TOTAL_BYTES:
+                raise ValueError(f"Node.js zip 解压体积超过上限 {_NODE_ZIP_MAX_TOTAL_BYTES} 字节")
+        for info in infos:
+            zf.extract(info, dest)
+
+
 # 下载并解压匹配当前平台的 Node.js LTS 到 target_dir/node/，返回是否成功
 def _download_nodejs(target_dir: Path) -> bool:
     # 用官方 dist 源（https://nodejs.org/dist/）在**声明兼容主版本内**选取最新 LTS × 当前平台/架构的包
@@ -1912,7 +1955,10 @@ def _download_nodejs(target_dir: Path) -> bool:
     extract_tmp: Path | None = None
     try:
         with urllib.request.urlopen("https://nodejs.org/dist/index.json", timeout=30) as resp:
-            versions = json.loads(resp.read())
+            _index_raw = resp.read(_PIN_RESPONSE_MAX_BYTES + 1)
+        if len(_index_raw) > _PIN_RESPONSE_MAX_BYTES:
+            raise ValueError(f"Node.js 版本索引响应超过 {_PIN_RESPONSE_MAX_BYTES} 字节上限")
+        versions = json.loads(_index_raw)
         lts = [v for v in versions if v.get("lts")]
         if not lts:
             print("[build] 未找到 Node.js LTS 版本，跳过 node 下载")
@@ -1942,8 +1988,8 @@ def _download_nodejs(target_dir: Path) -> bool:
             shutil.rmtree(extract_tmp)
         extract_tmp.mkdir()
         if IS_WIN:
-            with zipfile.ZipFile(archive) as zf:
-                zf.extractall(extract_tmp)
+            root_name = f"node-{version}-{node_plat}-{node_arch}"
+            _extract_node_zip(archive, extract_tmp, root_name)
         else:
             with tarfile.open(archive, "r:gz") as tf:
                 # 显式传 filter="data"，不依赖 Python 3.12+ 的默认值，

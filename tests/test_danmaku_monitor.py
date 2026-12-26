@@ -119,7 +119,7 @@ def test_conn_lifecycle_and_restart_resets(tmp_path: Path) -> None:
     hub.room_started("房间A", "斗鱼直播")
 
     def _room() -> dict[str, Any]:
-        return next(r for r in hub.snapshot(0)["rooms"] if r["name"] == "房间A")  # type: ignore[return-value]
+        return cast("dict[str, Any]", next(r for r in hub.snapshot(0)["rooms"] if r["name"] == "房间A"))
 
     assert _room()["connected"] is False
     hub.room_connected("房间A")

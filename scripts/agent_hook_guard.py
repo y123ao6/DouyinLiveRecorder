@@ -100,8 +100,10 @@ _GIT_DISCARD_RE = re.compile(r"\bgit\s+(checkout|restore|reset)\b", re.IGNORECAS
 # 引号与尾随空格形态。`;`/`&`/`|` 必须并入：`_statements` 只切 `&&`/`||`/`;`/换行，单个 `|`/`&`
 # 不切分，`rm -rf logs|cat` 的目录名后恰是 `|`，不认边界就会把守卫整条跳过
 # （CODE_REVIEW_2026-11-04 M-13 实测：`logs|cat` 与 `logs&cat` 均曾放行）。
+# `*`/`?` 是通配符形态：`rm -rf logs*` / `downloads?` 的目标仍命中受保护目录，不并入边界
+# 会让这类最常见的清理写法整条放行（CODE_REVIEW_2026-12-26 S-03 实测）。
 _PROTECTED_TAIL_BOUNDARY: frozenset[str] = frozenset(
-    {"/", "\\", '"', "'", " ", "\t", "`", ")", "]", "}", ";", "&", "|"}
+    {"/", "\\", '"', "'", " ", "\t", "`", ")", "]", "}", ";", "&", "|", "*", "?"}
 )
 
 # 过滤面标记：出现任一即认为这条删除命令带了「按名字/路径挑文件」的白名单，
@@ -311,8 +313,9 @@ def _has_truncating_redirect(statement: str) -> bool:
 
 def _is_wide_git_discard(statement: str) -> bool:
     # 只有「宽目标」的 git 丢弃动作才算工作区级不可逆：`.` / `*` / `:/` / `--hard` / `--all`。
-    # `git checkout main`（切分支）与 `git checkout -- 具体文件`（撤销单个文件的改动）不在此列——
-    # 放行面与命中面同样承重，误拦会让使用者学会绕过 Hook 而不是修规则。
+    # `git checkout main`（切分支）与 `git checkout -- 具体文件` 不走本函数（工作区级拦截）；
+    # 但具体文件若落在受保护目录（logs/scripts 等）仍会被下方 R-CLEAN-SCOPE 拦下——两处口径
+    # 共同构成「宽目标拦全部 + 具体目标只放行非受保护路径」，与既有回归锁一致。
     if not _GIT_DISCARD_RE.search(statement):
         return False
     tokens = {token.lower() for token in re.split(r"[\s'\"`;|&()]+", statement) if token}

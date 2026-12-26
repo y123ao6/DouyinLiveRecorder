@@ -14,7 +14,7 @@ import signal
 import sys
 import threading
 from datetime import datetime
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import i18n
 from src.logger import logger
@@ -246,10 +246,10 @@ def _serve_forever(server: "uvicorn.Server") -> None:
 
 
 # Ctrl+C 收尾（仅 Qt 托盘模式需要）：把信号从 uvicorn 手里接过来。
-def _install_sigint_shutdown(server: "uvicorn.Server", tray: "WebConsoleTray") -> None:
+def _install_sigint_shutdown(server: "uvicorn.Server", tray: "WebConsoleTray") -> Any:
     # 主线程跑 Qt 事件循环时 uvicorn 不再接管 Ctrl+C（见 _serve_forever）：置 should_exit 让
     # serve() 优雅返回，循环退出交给 run_event_loop 的看门狗（服务线程结束即 quit）；
-    # 第二次 Ctrl+C 才强制放开循环，不再等待服务线程。
+    # 第二次 Ctrl+C 才强制放开循环，不再等待服务线程。返回旧 handler 供调用方退出前恢复。
     state = {"count": 0}
 
     def _handler(_signum: int, _frame: object) -> None:
@@ -258,7 +258,7 @@ def _install_sigint_shutdown(server: "uvicorn.Server", tray: "WebConsoleTray") -
         if state["count"] > 1:
             tray.request_quit()
 
-    signal.signal(signal.SIGINT, _handler)
+    return signal.signal(signal.SIGINT, _handler)
 
 
 # Web 管理面板入口：启动录制引擎守护线程与 uvicorn HTTP 服务。
@@ -336,84 +336,90 @@ def main() -> None:
     # Web 模式默认不自动开录：录制引擎线程保持运行（配置热加载 / 调度器就绪），但不拉起房间线程，
     # 由面板「开始录制」经 POST /api/recording/toggle 手动触发；CLI/GUI 直跑不受影响（默认 True）。
     main.recording_enabled = False
-    recorder_thread = threading.Thread(
-        target=main.main,
-        name="recorder-engine",
-        daemon=True,
-        # non_interactive=True：URL_config 为空时跳过 input() 阻塞，避免守护线程在非交互环境因 EOFError 崩溃
-        kwargs={"non_interactive": True},
-    )
-    recorder_thread.start()
-    setattr(main, "_recorder_thread", recorder_thread)  # 供 get_status() 检测存活（I6）
-    print(i18n.tr("[web] 录制引擎已在守护线程启动 (tid={ident})", ident=recorder_thread.ident))
-
-    app = create_app(
-        config_file=config_file,
-        url_config_file=url_config_file,
-        downloads_root=downloads_root,
-        logs_dir=logs_dir,
-        # 必须传本进程实际绑定的地址与端口：配置里的 web_host/web_port 可经 PUT /api/config 热改写
-        # （监听地址却要重启才变），拿配置值做「非回环 + 无认证」与 Origin 同源判定，基准可由请求方伪造。
-        # 这里是接线的唯一入口，删除它两道防线即失效。
-        bind_host=host,
-        bind_port=port,
-    )
-
-    # uvicorn Server 实例（而非 uvicorn.run）：托盘「退出程序」可置 server.should_exit 触发优雅关闭，
-    # 而非强制结束进程（避免 ffmpeg 残留）。
-    #
-    # proxy_headers=False 是安全要求：uvicorn 默认 True 且 forwarded_allow_ips 含 127.0.0.1，其
-    # ProxyHeaders 中间件会在本仓鉴权中间件**之前**用 X-Forwarded-For 最左值（请求方自填）覆盖
-    # scope["client"]——本机反代部署下 request.client.host 已是伪造值，攻击者每请求换键即可绕过
-    # 5 次/300s 登录限流。关掉后 scope["client"] 恒为原始 socket 对端，XFF 解释权收敛到
-    # src/web_api.py::_get_client_ip 一处（仅直连对端是可信代理时从右往左剥）。
-    # 真实反代部署请把反代地址写进 config.ini [Web] web_trusted_proxy。
-    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="info", proxy_headers=False))
-
-    # 系统托盘：Windows 下把控制台窗口改为「最小化到托盘」而非任务栏。start() 返回值是契约
-    # （见 src/web_tray.py::start）：True = Qt 事件循环已占用主线程、uvicorn 必须挪到守护线程；
-    # False = 已静默降级，主线程照旧跑 uvicorn。
+    recorder_thread: threading.Thread | None = None
     tray = None
     qt_owns_main_thread = False
-    if web_cfg.get("web_minimize_to_tray", True):
-        from src.ui_icons import (
-            WEB_ICON_KEY,
-            WEB_SECTION,
-            current_icon_path,
-            load_icon_preference,
-        )
-        from src.web_tray import WebConsoleTray
-
-        # 图标在入口层解析好再传给托盘：app_root 由 config.ini 反推两级（与 GUI 侧同一目录约定），
-        # 托盘类只收「已解析好的文件路径」，它自己不读配置——否则两处各有一份判定基准会漂移。
-        # 解析失败（配置里是陈旧路径 / 内置图标缺失）一律得到 None，托盘回落到自绘，不影响启动。
-        app_root = os.path.dirname(os.path.dirname(config_file))
-        resolved_icon = current_icon_path(app_root, load_icon_preference(config_file, WEB_SECTION, WEB_ICON_KEY))
-        tray = WebConsoleTray(
-            host=host, port=port, server=server, icon_file=str(resolved_icon) if resolved_icon is not None else ""
-        )
-        qt_owns_main_thread = tray.start()
-
-    print(i18n.tr("[web] Web 管理面板启动中: http://{host}:{port}", host=host, port=port))
-    # 2026-09-22：tr() 的值参不得是中文常量（模板会翻译、值不翻，en_US 下会渲染成「Authentication: 开启」），
-    # 故先把值 tr 成本地化字面量（词条已进 i18n/ 四目录）；也不得传裸布尔。控制台播报不涉及
-    # 前端内嵌目录，无需同步 web/app.js。
-    _auth_text = i18n.tr("已启用") if web_cfg["web_auth_enable"] else i18n.tr("未启用")
-    print(i18n.tr("[web] 认证: {web_auth_enable}", web_auth_enable=_auth_text))
-    # 不安全绑定检查不在本处：见上方安全闸门块（早于引擎线程 / uvicorn 创建与背景化）。
-
-    # 阻塞运行；托盘「退出程序」或 Ctrl+C 会将 should_exit 置真，serve() 优雅返回。
-    # server.serve() 是协程，必须由 asyncio.run 驱动，否则只生成一个被丢弃的协程对象、服务不启动。
-    # Qt 托盘占用主线程时改由守护线程跑（QApplication 建在子线程会段错误，见 src/web_tray.py 文件头）。
     server_thread: threading.Thread | None = None
-    if qt_owns_main_thread:
-        server_thread = threading.Thread(target=_serve_forever, args=(server,), name="uvicorn-server", daemon=True)
-        server_thread.start()
-
     try:
+        recorder_thread = threading.Thread(
+            target=main.main,
+            name="recorder-engine",
+            daemon=True,
+            # non_interactive=True：URL_config 为空时跳过 input() 阻塞，避免守护线程在非交互环境因 EOFError 崩溃
+            kwargs={"non_interactive": True},
+        )
+        recorder_thread.start()
+        setattr(main, "_recorder_thread", recorder_thread)  # 供 get_status() 检测存活（I6）
+        print(i18n.tr("[web] 录制引擎已在守护线程启动 (tid={ident})", ident=recorder_thread.ident))
+
+        app = create_app(
+            config_file=config_file,
+            url_config_file=url_config_file,
+            downloads_root=downloads_root,
+            logs_dir=logs_dir,
+            # 必须传本进程实际绑定的地址与端口：配置里的 web_host/web_port 可经 PUT /api/config 热改写
+            # （监听地址却要重启才变），拿配置值做「非回环 + 无认证」与 Origin 同源判定，基准可由请求方伪造。
+            # 这里是接线的唯一入口，删除它两道防线即失效。
+            bind_host=host,
+            bind_port=port,
+        )
+
+        # uvicorn Server 实例（而非 uvicorn.run）：托盘「退出程序」可置 server.should_exit 触发优雅关闭，
+        # 而非强制结束进程（避免 ffmpeg 残留）。
+        #
+        # proxy_headers=False 是安全要求：uvicorn 默认 True 且 forwarded_allow_ips 含 127.0.0.1，其
+        # ProxyHeaders 中间件会在本仓鉴权中间件**之前**用 X-Forwarded-For 最左值（请求方自填）覆盖
+        # scope["client"]——本机反代部署下 request.client.host 已是伪造值，攻击者每请求换键即可绕过
+        # 5 次/300s 登录限流。关掉后 scope["client"] 恒为原始 socket 对端，XFF 解释权收敛到
+        # src/web_api.py::_get_client_ip 一处（仅直连对端是可信代理时从右往左剥）。
+        # 真实反代部署请把反代地址写进 config.ini [Web] web_trusted_proxy。
+        server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="info", proxy_headers=False))
+
+        # 系统托盘：Windows 下把控制台窗口改为「最小化到托盘」而非任务栏。start() 返回值是契约
+        # （见 src/web_tray.py::start）：True = Qt 事件循环已占用主线程、uvicorn 必须挪到守护线程；
+        # False = 已静默降级，主线程照旧跑 uvicorn。
+        if web_cfg.get("web_minimize_to_tray", True):
+            from src.ui_icons import (
+                WEB_ICON_KEY,
+                WEB_SECTION,
+                current_icon_path,
+                load_icon_preference,
+            )
+            from src.web_tray import WebConsoleTray
+
+            # 图标在入口层解析好再传给托盘：app_root 由 config.ini 反推两级（与 GUI 侧同一目录约定），
+            # 托盘类只收「已解析好的文件路径」，它自己不读配置——否则两处各有一份判定基准会漂移。
+            # 解析失败（配置里是陈旧路径 / 内置图标缺失）一律得到 None，托盘回落到自绘，不影响启动。
+            app_root = os.path.dirname(os.path.dirname(config_file))
+            resolved_icon = current_icon_path(app_root, load_icon_preference(config_file, WEB_SECTION, WEB_ICON_KEY))
+            tray = WebConsoleTray(
+                host=host, port=port, server=server, icon_file=str(resolved_icon) if resolved_icon is not None else ""
+            )
+            qt_owns_main_thread = tray.start()
+
+        print(i18n.tr("[web] Web 管理面板启动中: http://{host}:{port}", host=host, port=port))
+        # 2026-09-22：tr() 的值参不得是中文常量（模板会翻译、值不翻，en_US 下会渲染成「Authentication: 开启」），
+        # 故先把值 tr 成本地化字面量（词条已进 i18n/ 四目录）；也不得传裸布尔。控制台播报不涉及
+        # 前端内嵌目录，无需同步 web/app.js。
+        _auth_text = i18n.tr("已启用") if web_cfg["web_auth_enable"] else i18n.tr("未启用")
+        print(i18n.tr("[web] 认证: {web_auth_enable}", web_auth_enable=_auth_text))
+        # 不安全绑定检查不在本处：见上方安全闸门块（早于引擎线程 / uvicorn 创建与背景化）。
+
+        # 阻塞运行；托盘「退出程序」或 Ctrl+C 会将 should_exit 置真，serve() 优雅返回。
+        # server.serve() 是协程，必须由 asyncio.run 驱动，否则只生成一个被丢弃的协程对象、服务不启动。
+        # Qt 托盘占用主线程时改由守护线程跑（QApplication 建在子线程会段错误，见 src/web_tray.py 文件头）。
+        if qt_owns_main_thread:
+            server_thread = threading.Thread(target=_serve_forever, args=(server,), name="uvicorn-server", daemon=True)
+            server_thread.start()
+
         if qt_owns_main_thread and tray is not None:
-            _install_sigint_shutdown(server, tray)
-            tray.run_event_loop(stop_when=lambda: server_thread is not None and not server_thread.is_alive())
+            previous_sigint_handler = _install_sigint_shutdown(server, tray)
+            try:
+                tray.run_event_loop(stop_when=lambda: server_thread is not None and not server_thread.is_alive())
+            finally:
+                # 退出前恢复原 SIGINT handler，避免信号注册泄漏到测试/嵌入调用方。
+                if previous_sigint_handler is not None:
+                    _ = signal.signal(signal.SIGINT, previous_sigint_handler)
         else:
             asyncio.run(server.serve())
     finally:

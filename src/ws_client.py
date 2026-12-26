@@ -293,7 +293,9 @@ class WsClient:
                 # tests/test_ws_client.py::test_ws_reference_cleared_before_reconnect_backoff
                 # （观察点放在 on_reconnect，恰在 sleep 之前）。关闭动作由 `async with` 负责。
                 self._ws = None
-                break
+                # 清理完成必须原样上抛：吞掉 CancelledError 会让外层 wait_for 拿不到 TimeoutError，
+                # 破坏结构化取消语义（M-12）。
+                raise
             except Exception as e:
                 self._ws = None
                 if self._stopped:

@@ -82,7 +82,19 @@ class _HopGuardRedirectHandler(urllib.request.HTTPRedirectHandler):
         reason = _redirect_hop_rejection_reason(newurl)
         if reason is not None:
             raise _HopGuardRejected(newurl, code, reason)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is None:
+            return None
+        current = urllib.parse.urlsplit(req.full_url)
+        target = urllib.parse.urlsplit(new_req.full_url)
+        if (current.scheme.lower(), current.netloc.lower()) != (target.scheme.lower(), target.netloc.lower()):
+            # 跨源重定向：stdlib 会把原请求头全量复制给下一跳（只剔内容头），Authorization/Cookie 等
+            # 凭据头必须按同一份 is_credential_key 判据剥掉，与异步侧 strip_cross_origin_credentials 对齐。
+            for header_map in (new_req.headers, new_req.unredirected_hdrs):
+                for name in list(header_map):
+                    if utils.is_credential_key(name):
+                        del header_map[name]
+        return new_req
 
 
 _HTTP_ONLY_HANDLERS: tuple[type[urllib.request.BaseHandler], ...] = (

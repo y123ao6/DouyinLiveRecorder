@@ -82,9 +82,12 @@ _JS_SHA256_EXPECTED: dict[str, str] = {
     "haixiu.js": "e6ad6ce966868c56e08f3ae78056467ecdba38060692e47d536ad2210ac354c5",
     # 2026-10-28 重算：按 CODE_REVIEW_2026-10-27 4.2 删除 liveme.js 内 6 处调试打印
     # （纯日志面改动，签名算法与入参形态逐字未动）。
-    "liveme.js": "0ee11b8f775d519c5a16f255b901d080bfc647f3e748ffaf012d1346d003c8a9",
-    "migu.js": "65d9ebedad8a7ddd830175c989440c2d5b3770bc3913f965af6930d2a9e2c39a",
-    "x-bogus.js": "41b3f4def2486df1008730e74590352fbe29a0f411509cbecc108b8eebf4a529",
+    # 2026-12-26 重算：CODE_REVIEW_2026-12-26 L-03 为隐式全局补 const/let 声明（无行为改动）。
+    "liveme.js": "d7c4ab14c86c0ac427647df17c7e166c0a7a307d55fc700c47ca606e132ab86c",
+    # 2026-12-26 重算：CODE_REVIEW_2026-12-26 M-14 修正 malloc 零值检查与 URLSearchParams 拼接。
+    "migu.js": "8b37939f18cfb676d21977823fd22d41c5bcf390e98604986b7b6f36833d1cd6",
+    # 2026-12-26 重算：CODE_REVIEW_2026-12-26 L-03 为 jsvmp 补 var 声明（无行为改动）。
+    "x-bogus.js": "19efdd265138f110cb6c175a7abb1a8bf7118df4f2c35fa77f5d16bb7bbfe567",
 }
 
 
@@ -1147,7 +1150,12 @@ _SECRET_HEADER_RE = re.compile(
     + _SECRET_LOWER_COMPOUND_BOUNDARY
     + r")(?i:(?:"
     + _SECRET_KEY_ALT
-    + r"))\s*:\s*))[^,;\r\n\"']+"
+    + r"))\s*:\s*))"
+    # 已是 *** 的值不再匹配：否则全局日志脱敏二次过码时会把 `Authorization: *** - ValueError: ...`
+    # 的后续诊断文本一并吞到行尾（M-01 实测 notify 解析失败分支被截断）。\s* 一并纳入前瞻，
+    # 防正则回溯把空白吃掉后仍命中已掩码值。值段不再以逗号截断：头部值常含逗号，截断会把
+    # 凭据尾部留在日志里，改为一并抹到分号/换行/引号边界。
+    + r"(?!\s*\*\*\*)[^;\r\n\"']+"
 )
 # 形态三：JSON 体 "key": value（边界由闭合引号/字面量边界给出，最保守）。键名整体被
 # 引号包裹，无需驼峰分支——(?i) 下 "accessToken" 与 "accesstoken" 同形，两侧引号使折大小写不产生
@@ -1203,6 +1211,11 @@ def is_credential_key(name: str) -> bool:
     # 反向见证：User-Agent / Accept / Content-Type / Referer / Origin / x-request-id 都不以
     # 任何凭据词开头，剥头不会把同源 CDN 跳转所需的普通头一并带走。
     # 复跑判据：tests/test_utils.py::TestCrossOriginCredentialKeys（正向 9 键 + 反向 6 键）。
-    lowered = name.lower()
-    bare = lowered.lstrip("x-_")
-    return any(candidate == key or candidate.startswith(key) for candidate in (lowered, bare) for key in _SECRET_KEYS)
+    # 归一化去掉连字符/下划线再比对：`X-Api-Key` 归一成 `xapikey`/`apikey` 才命中表内的 `apikey`，
+    # 同时保留 `X-Api-Version` 这类普通复合头的反向见证（`xapiversion`/`apiversion` 均不命中）。
+    lowered = name.lower().replace("-", "").replace("_", "")
+    bare = lowered.lstrip("x")
+    normalized_keys = {key.replace("-", "").replace("_", "") for key in _SECRET_KEYS}
+    return any(
+        candidate == key or candidate.startswith(key) for candidate in (lowered, bare) for key in normalized_keys
+    )

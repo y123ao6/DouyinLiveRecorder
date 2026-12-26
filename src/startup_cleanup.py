@@ -136,6 +136,18 @@ def _purge_cache_dir(cache: Path) -> tuple[int, int, int]:
     freed_bytes = 0
     errors = 0
     for entry in sorted(cache.glob("*")):
+        if entry.is_symlink() or entry.is_junction():
+            # 链接/目录联结点一律不跟随：删除链接目标会越出缓存目录（共享目录/多用户环境下的越界删除）。
+            errors += 1
+            logger.warning(
+                i18n.tr(
+                    "字节码缓存文件删除失败(跳过): {name} - {type_name}: {err}",
+                    name=entry.name,
+                    type_name="Symlink",
+                    err="符号链接/目录联结点不在清理范围",
+                )
+            )
+            continue
         if entry.suffix not in BYTECODE_SUFFIXES:
             continue
         try:
@@ -185,6 +197,18 @@ def _purge(root: Path, version: str) -> PurgeResult:
     errors = 0
     for directory in scan_dirs:
         cache = directory / PYCACHE_DIR_NAME
+        if cache.is_symlink() or cache.is_junction():
+            # 目录本身是符号链接/联结点时绝不下钻清理（否则会删到缓存目录之外的目标）。
+            errors += 1
+            logger.warning(
+                i18n.tr(
+                    "字节码缓存目录未删净(跳过): {name} - {type_name}: {err}",
+                    name=cache.name,
+                    type_name="Symlink",
+                    err="符号链接/目录联结点不在清理范围",
+                )
+            )
+            continue
         if not cache.is_dir():
             continue
         one_removed, one_freed, one_errors = _purge_cache_dir(cache)

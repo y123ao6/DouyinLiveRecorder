@@ -390,9 +390,11 @@ class ConcurrencyScheduler:
 
     def set_recording_limit(self, n: int) -> None:
         # 设置同时录制（ffmpeg）上限：>0 生效，0 表示不限制（恢复高容量，acquire 永不阻塞）。
-        self._recording_limit = max(0, int(n))
-        if self._recording_limit > 0:
-            self._recording_semaphore.set_value(self._recording_limit)
+        limit = max(0, int(n))
+        with self._lock:
+            self._recording_limit = limit
+        if limit > 0:
+            self._recording_semaphore.set_value(limit)
         else:
             self._recording_semaphore.set_value(self._RECORDING_UNLIMITED)
 
@@ -498,12 +500,14 @@ class ConcurrencyScheduler:
 
     @property
     def recording_limit(self) -> int:
-        return self._recording_limit
+        with self._lock:
+            return self._recording_limit
 
     @property
     def dynamic_mode(self) -> bool:
-        # 当前是否处于动态调速模式（False 表示固定并发模式）。
-        return self._dynamic_mode
+        # 当前是否处于动态调速模式（False 表示固定并发模式）。读取同样持 self._lock（M-17）。
+        with self._lock:
+            return self._dynamic_mode
 
     # —— 守护循环 ——
     def adjust_loop(self) -> None:

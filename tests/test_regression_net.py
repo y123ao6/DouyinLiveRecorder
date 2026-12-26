@@ -533,7 +533,7 @@ class TestMin2218PostRedirects:
             {"json_data": [1, 2]},
         ],
     )
-    async def test_every_post_shape_follows_redirects(self, kwargs: dict[str, Any]) -> None:
+    async def test_every_post_shape_follows_redirects(self, kwargs: dict[str, Any], _stub_dns_public: None) -> None:
         # 三条 POST 分支（bytes/str、dict|None、只传 json_data）都必须带 follow_redirects
         client = RecordingClient()
         monkeypatch = pytest.MonkeyPatch()
@@ -548,7 +548,7 @@ class TestMin2218PostRedirects:
             assert call.get("follow_redirects") is True, f"POST 分支缺 follow_redirects: {call}"
 
     @pytest.mark.asyncio
-    async def test_get_shape_still_follows_redirects(self) -> None:
+    async def test_get_shape_still_follows_redirects(self, _stub_dns_public: None) -> None:
         # GET 分支原本就有，别在补 POST 时把它改掉
         client = RecordingClient()
         monkeypatch = pytest.MonkeyPatch()

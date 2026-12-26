@@ -2,6 +2,7 @@
 # -*- encoding: utf-8 -*-
 import json
 import re
+import urllib.parse
 from typing import TypedDict, TypeVar, cast
 
 from loguru import logger
@@ -602,12 +603,10 @@ async def get_tiktok_stream_url(
                 play_url = ""
                 url_value = cast(str, url_info.get(q_key) or "")
                 if url_value:
-                    # 区分 URL 是否自带 query：带 .flv/.m3u8 后缀通常无 query 用 ? 拼接 codec；
-                    # 其余（已含 query 的地址）用 & 追加，避免破坏原查询串。
-                    if url_value.endswith(".flv") or url_value.endswith(".m3u8"):
-                        play_url = url_value + "?codec=" + v_codec
-                    else:
-                        play_url = url_value + "&codec=" + v_codec
+                    # 查询分隔符按 urlsplit().query 判定（M-14）：只看 .flv/.m3u8 后缀会把
+                    # 「path 命中但已带 query」的地址拼出第二个 `?`。
+                    _sep = "&" if urllib.parse.urlsplit(url_value).query else "?"
+                    play_url = url_value + _sep + "codec=" + urllib.parse.quote(v_codec, safe="")
 
                 resolution = sdk_params.get("resolution", "")
                 if vbitrate != 0 and resolution:
@@ -760,7 +759,10 @@ async def get_kuaishou_stream_url(json_data: dict[str, object], video_quality: s
         if m3u8_list:
             m3u8_url_list = m3u8_list[::-1]
             idx = min(quality_index, len(m3u8_url_list) - 1)
-            result["m3u8_url"] = m3u8_url_list[idx].get("url", "")
+            m3u8_url = m3u8_url_list[idx].get("url", "")
+            result["m3u8_url"] = m3u8_url
+            # 快手可能只下发 HLS（无 flv_list）：此前 record_url 缺失会让下游拿不到兜底录制源。
+            result["record_url"] = m3u8_url
 
         flv_list = k.get("flv_url_list")
         # 平台下发形态不可控——`flv_list` 可能是 dumps 过的字符串、元素也可能是
@@ -964,7 +966,9 @@ async def get_huya_stream_url(json_data: dict[str, object], video_quality: str |
             return len(cdn_priority)
 
     candidates: list[dict[str, str]] = []
-    for cdn in sorted(stream_info_list, key=lambda c: _rank(c.get("sCdnType"))):
+    for cdn in sorted(
+        (item for item in stream_info_list if isinstance(item, dict)), key=lambda c: _rank(c.get("sCdnType"))
+    ):
         s_cdn = cdn.get("sCdnType", "") or ""
         s_stream_name = cdn.get("sStreamName", "")
         s_flv_url = cdn.get("sFlvUrl", "")
@@ -1194,10 +1198,13 @@ async def get_bilibili_stream_url(
         if known is None or QUALITY_LEVEL[code] < QUALITY_LEVEL[known]:
             qn_to_code[qn_value] = code
     actual_quality = qn_to_code.get(str(pd.get("current_qn", "")), video_quality)
-    accept_qn = pd.get("accept_qn") or []
+    # 响应畸形时 accept_qn 可能为 null/非列表：按空列表处理，避免迭代非可迭代对象抛 TypeError。
+    raw_accept_qn = pd.get("accept_qn")
+    accept_qn: list[object] = list(cast(list[object], raw_accept_qn)) if isinstance(raw_accept_qn, list) else []
     # accept_qn 常含本表未登记的值（20000/30000/0 等 4K/帧率档），裸数字经 code_to_zh 只会
     # 原样透出，会打穿 available_qualities 的白名单口径，故只保留能映射到档位代码的项。
     available_qualities = [qn_to_code[str(q)] for q in accept_qn if str(q) in qn_to_code] or None
+    raw_record_url = pd.get("url")
     return {
         "anchor_name": anchor_name,
         "is_live": True,
@@ -1205,7 +1212,7 @@ async def get_bilibili_stream_url(
         "quality": video_quality,
         "actual_quality": actual_quality,
         "available_qualities": available_qualities,
-        "record_url": pd.get("url", ""),
+        "record_url": raw_record_url if isinstance(raw_record_url, str) else "",
     }
 
 
@@ -1312,17 +1319,14 @@ async def get_stream_url(
 
     if url_type == "all":
         # spec=True 时优先返回平台原始 m3u8_url/flv_url（未经验证），避免 get_url 解析覆盖掉
-        # 已知可用地址；非 spec 则用 play_url_list 解析出的地址。
-        m3u8_url = get_url(hls_extra_key)
-        flv_url = get_url(flv_extra_key)
-        data |= {
-            "m3u8_url": g.get("m3u8_url", "") if spec else m3u8_url,
-            "flv_url": g.get("flv_url", "") if spec else flv_url,
-            "record_url": m3u8_url,
-        }
+        # 已知可用地址；非 spec 则用 play_url_list 解析出的地址。record_url 取最终生效值，
+        # 避免 spec=True 时 m3u8 已回填而 record_url 仍取 get_url 空串的兜底不一致（M-13）。
+        m3u8_url = g.get("m3u8_url", "") if spec else get_url(hls_extra_key)
+        flv_url = g.get("flv_url", "") if spec else get_url(flv_extra_key)
+        data |= {"m3u8_url": m3u8_url, "flv_url": flv_url, "record_url": m3u8_url or flv_url}
     elif url_type == "m3u8":
-        m3u8_url = get_url(hls_extra_key)
-        data |= {"m3u8_url": g.get("m3u8_url", "") if spec else m3u8_url, "record_url": m3u8_url}
+        m3u8_url = g.get("m3u8_url", "") if spec else get_url(hls_extra_key)
+        data |= {"m3u8_url": m3u8_url, "record_url": m3u8_url}
     else:
         flv_url = get_url(flv_extra_key)
         data |= {"flv_url": flv_url, "record_url": flv_url}

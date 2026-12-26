@@ -410,16 +410,55 @@ def _redact_ini_secrets(text: str) -> str:
     # 直接消失）。故与解析失败同口径改走逐行通道，保住行结构与「备份非空」这一基本契约。
     if not parser.sections():
         return _redact_plain_lines(text)
-    out = io.StringIO()
-    for section in parser.sections():
-        _ = out.write(f"[{section}]\n")
-        for key, value in parser.items(section):
-            if value.strip() and (is_sensitive_item(section, key) or _looks_like_secret_value(value)):
-                _ = out.write(f"{key} = ***\n")
+    # M-21：按原文件逐行重写，不再用 ConfigParser 重新序列化——旧实现丢缩进，且多行值的
+    # 缩进续行会被输出成顶格独立键（备份结构损坏）。按节解析只用于判定键是否敏感。
+    section_items: dict[str, dict[str, str]] = {
+        section: {key: value for key, value in parser.items(section)} for section in parser.sections()
+    }
+    key_line_re = re.compile(r"^(\s*)([^=:：\r\n]+?)(\s*[=:：]\s*)(.*)$")
+    out_lines: list[str] = []
+    current_section: str | None = None
+    current_key_masked = False
+    for raw_line in text.splitlines(keepends=True):
+        stripped = raw_line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            current_section = stripped[1:-1].strip()
+            current_key_masked = False
+            out_lines.append(raw_line)
+            continue
+        if current_section is None or not stripped or stripped.startswith(("#", ";")):
+            out_lines.append(raw_line)
+            continue
+        eol = "\r\n" if raw_line.endswith("\r\n") else ("\n" if raw_line.endswith("\n") else "")
+        # 缩进行是上一条键的续行（configparser 语义）：敏感键的续行只保留缩进并抹值。
+        if raw_line[:1].isspace():
+            if current_key_masked:
+                indent = raw_line[: len(raw_line) - len(raw_line.lstrip())]
+                out_lines.append(f"{indent}***{eol}")
             else:
-                _ = out.write(f"{key} = {value}\n")
-        _ = out.write("\n")
-    return out.getvalue()
+                out_lines.append(raw_line)
+            continue
+        matched = key_line_re.match(raw_line.rstrip("\r\n"))
+        if not matched:
+            out_lines.append(raw_line)
+            current_key_masked = False
+            continue
+        key_text = matched.group(2).strip()
+        items = section_items.get(current_section, {})
+        resolved = items.get(key_text.lower())
+        if resolved is None:
+            resolved = items.get(key_text)
+        is_secret = (
+            resolved is not None
+            and bool(resolved.strip())
+            and (is_sensitive_item(current_section, key_text) or _looks_like_secret_value(resolved))
+        )
+        current_key_masked = is_secret
+        if is_secret:
+            out_lines.append(f"{matched.group(1)}{key_text}{matched.group(3)}***{eol}")
+        else:
+            out_lines.append(raw_line)
+    return "".join(out_lines)
 
 
 # ①：非 ini / 无小节文件的脱敏通道——逐行过 mask_credentials（值形态 + 键名形态双重覆盖）。

@@ -181,7 +181,6 @@ def main() -> int:
 
     agents_headers = _extract_agents_section_headers(agents_text)
     errors: list[str] = []
-    warnings: list[str] = []
     referenced_dirs: set[str] = set()
 
     for entry in table_entries:
@@ -249,23 +248,15 @@ def main() -> int:
                 if "约束事实源" in child_text and "AGENTS.md" in child_text:
                     errors.append(f"[FAIL] 项目级 Skill 目录存在但未在 AGENTS.md 表格登记: {child_rel}")
 
-    # 输出结果
-    for w in warnings:
-        print(w)
+    # 输出结果（所有判据均已升级为 errors，不再保留永不写入的 warnings 分支，L-03）
     for e in errors:
         print(e)
 
     if errors:
-        print(f"\n✗ 发现 {len(errors)} 个错误、{len(warnings)} 个警告")
+        print(f"\n✗ 发现 {len(errors)} 个错误")
         return 1
-    elif warnings:
-        # 告警即失败：保留这条回路是为了让后人在 warnings 里新增判据时不会重新得到 rc=0 放行面。
-        # 检查 5 已把「只告警 rc=0」升级为硬失败，本分支不得再与之分叉。
-        print(f"\n✗ {len(warnings)} 个警告（告警即失败）")
-        return 1
-    else:
-        print(f"\n✓ 全部 {len(table_entries)} 个 Skill 条目与 AGENTS.md 一致")
-        return 0
+    print(f"\n✓ 全部 {len(table_entries)} 个 Skill 条目与 AGENTS.md 一致")
+    return 0
 
 
 if __name__ == "__main__":

@@ -176,11 +176,14 @@ def install_lock(dir_path: str | Path, file_name: str = _LOCK_FILE_NAME) -> Gene
     # 归一化键：同一目录的不同写法（尾斜杠、大小写、符号链接别名）必须落到同一个进程内键上，
     # 否则嵌套守卫形同虚设。realpath 不要求路径存在，对「目录还不存在」的调用同样安全。
     held_key = os.path.realpath(str(lock_path))
+    reentrant = False
     with _HELD_LOCKS_GUARD:
         if held_key in _HELD_LOCKS:
             # 同进程重入：外层已经持有，本轮直接放行，退出时也**不得**替外层释放。
-            yield True
-            return
+            reentrant = True
+    if reentrant:
+        yield True
+        return
     if not _acquire_lock(lock_path):
         yield False
         return
@@ -659,7 +662,8 @@ def _tofu_verify_or_record(zip_path: Path, hash_file: Path, source_url: str) -> 
         logger.debug(i18n.tr("ffmpeg master zip 已通过 TOFU 基准校验: {masked}", masked=masked))
         return
     try:
-        hash_file.write_text(current, encoding="ascii")
+        if not utils.atomic_write_text(hash_file, current, encoding="ascii"):
+            raise OSError("atomic write failed")
         # 首次记账必须与 ffmpeg_install 的同类降级口径一致（warning，而非 debug）：
         # 这一条是「本次安装没有任何可比对的期望值」的唯一书面证据。
         removed = _prune_stale_master_baselines(hash_file.parent, hash_file)

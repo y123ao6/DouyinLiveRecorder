@@ -117,8 +117,6 @@ class AdvancedSettingsDialog(QDialog):
         self._load_config()
 
     def _load_config(self) -> None:
-        import os
-
         content: str | None
         try:
             with open(self.config_file, "r", encoding="utf-8-sig") as f:
@@ -134,14 +132,11 @@ class AdvancedSettingsDialog(QDialog):
         else:
             self.editor.setPlainText(content)
         self._baseline_content = normalize_editor_text(content)
-        try:
-            self._disk_snapshot, _ = (
-                read_config_snapshot(self.config_file) if os.path.exists(self.config_file) else (None, None)
-            )
-        except OSError:
-            # [2026-10-30 L-03 备案] read_config_snapshot（gui_qt/shared.py）内部已吞全部 OSError
-            # （以 None 哨兵表示「当时没读到」），本分支按现契约不可达；保留作实现变更时的兜底。
-            self._disk_snapshot = None
+        # read_config_snapshot（gui_qt/shared.py）内部已吞全部 OSError 并以 None 哨兵返回，
+        # 不再包不可达的 try/except（L-03 清理死分支）。
+        self._disk_snapshot, _ = (
+            read_config_snapshot(self.config_file) if os.path.exists(self.config_file) else (None, None)
+        )
         self._conflict_hint_shown = False
         self.hint_label.setText("")
 

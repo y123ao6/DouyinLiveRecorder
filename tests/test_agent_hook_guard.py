@@ -132,6 +132,10 @@ def test_cleanup_reaching_protected_dirs_is_blocked(target: str) -> None:
         # （CODE_REVIEW_2026-11-04 M-13 实测两种形态都曾返回 None 放行）。
         ("rm -rf logs|cat", "R-CLEAN-SCOPE"),
         ("rm -rf logs&cat", "R-CLEAN-SCOPE"),
+        # CODE_REVIEW_2026-12-26 S-03：通配符后缀不得绕过受保护目录守卫
+        ("rm -rf logs*", "R-CLEAN-SCOPE"),
+        ("rm -rf downloads*", "R-CLEAN-SCOPE"),
+        ("rm -rf scripts?", "R-CLEAN-SCOPE"),
         ('rm -rf "logs"', "R-CLEAN-SCOPE"),
         ("rm -rf 'logs'", "R-CLEAN-SCOPE"),
         ("find logs -type f -delete", "R-CLEAN-SCOPE"),

@@ -48,10 +48,15 @@ _SIDECAR_DRAIN_SECONDS = 5.0
 # 期内直接跳过轮转、照常追加。两条边界：① 这不是「把轮转关掉」——标记带过期时间，到期即回收并重试；
 # ② 与归档链路无关——close_file() 的归档语义（排空 + 关句柄）逐字不变。
 _ROTATE_RETRY_BACKOFF_SECONDS = 300.0
+# 退避期硬上限的最小字节数：生产 _ROTATE_BYTES=5MB 时硬上限即 2×=10MB；下限 1MB 只为让小阈值
+# 测试（把 _ROTATE_BYTES 压到字节级）仍能验证「退避期照常追加」而不会撞上硬上限。
+_ROTATE_HARD_CAP_MIN_BYTES = 1024 * 1024
 
 
 # ── 轮转退避记忆（按路径）──────────────────────────────────
 _rotate_backoff_until: dict[str, float] = {}
+# 退避期内已撞到硬上限（2 × _ROTATE_BYTES）并暂停写入的路径：每轮退避只告警一次。
+_rotate_hard_capped: set[str] = set()
 _rotate_backoff_lock = threading.Lock()
 
 
@@ -63,6 +68,7 @@ def _rotate_in_backoff(path: str) -> bool:
             return False
         if time.monotonic() >= until:
             _rotate_backoff_until.pop(path, None)
+            _rotate_hard_capped.discard(path)
             return False
         return True
 
@@ -118,6 +124,22 @@ def _append_sidecar_line(files: dict[str, TextIO], path: str, line: str) -> None
             # 成功一侧不另设「清除标记」分支：能走到这里就说明 _rotate_in_backoff 已把过期条目弹出
             # （未过期根本进不来），字典此刻对本路径本就是空的，写清除等于留一条永不为真的死分支。
             fh = files[path] = open(path, "a", encoding="utf-8")
+        elif fh.tell() >= max(_ROTATE_BYTES * 2, _ROTATE_HARD_CAP_MIN_BYTES):
+            # 退避期内仍在追加会把文件撑到无界：撞到 2 倍轮转阈值即暂停写入（展示流丢弃由
+            # 丢弃语义承担，绝不让边车文件拖满磁盘）；每轮退避只留一条告警。
+            with _rotate_backoff_lock:
+                first_cap = path not in _rotate_hard_capped
+                _rotate_hard_capped.add(path)
+            if first_cap:
+                logger.warning(
+                    i18n.tr(
+                        "[弹幕监控]{where} 处理失败(忽略): {type_name}: {e}",
+                        where="rotate",
+                        type_name="SizeLimit",
+                        e="退避期内边车文件达到硬上限，暂停写入",
+                    )
+                )
+            return
         fh.write(line + "\n")
         fh.flush()
     except Exception as e:

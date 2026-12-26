@@ -127,11 +127,11 @@ _WIN_RESERVED_NAMES: Final[frozenset[str]] = frozenset(
 # 公开名（原为 _safe_filename）：图标导入（src/ui_icons.py）与字体导入共用同一套清洗口径——
 # 两处各写一份就会出现「字体挡得住的保留名、图标挡不住」，而这种失败只在特定文件名上发生、
 # 排查成本极高。旧私有名保留为别名：既有调用点与 tests/test_ui_fonts.py 直接按它取用。
-def safe_filename(name: str) -> str:
+def safe_filename(name: str, fallback: str = "custom_font.ttf") -> str:
     cleaned = "".join(ch if ch.isalnum() or ch in "._- " else "_" for ch in name).strip(" .")
     cleaned = cleaned.replace(" ", "_")
     if not cleaned:
-        return "custom_font.ttf"
+        return fallback
     # 比对首个点之前的基名、大小写不敏感；加下划线前缀既避开保留名又保持幂等
     # （再洗一次得到的是同一个名字，不会一路加前缀）。
     if cleaned.split(".", 1)[0].upper() in _WIN_RESERVED_NAMES:

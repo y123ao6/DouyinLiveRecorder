@@ -249,6 +249,12 @@ from src.web_config import (
 # web/ 静态资源目录（项目根/web）
 _WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
+# SSE /api/status/stream 全局并发连接上限（M-10）：无上限时默认无认证部署下大量长连接可耗尽
+# 事件循环/线程资源；达上限直接 429，连接结束时在生成器 finally 里释放计数。
+_STATUS_STREAM_MAX_ACTIVE = 8
+_status_stream_active = 0
+_STATUS_STREAM_LOCK = threading.Lock()
+
 # token 存储：{token: expiry_timestamp}
 _tokens: dict[str, float] = {}
 # 保护 _tokens 并发访问的锁（login 写入、middleware 查询、密码变更时 clear 均需持锁）
@@ -828,30 +834,41 @@ def create_app(
 
     @_route(app, ["GET"], "/api/status/stream")
     async def status_stream(request: Request) -> StreamingResponse:
+        global _status_stream_active
         # 消除「慢速占用面」。原实现 `while True` 无断开检测——连接一旦建立就永不释放，
         # 误开标签页、爬虫或恶意连接可无限累积常驻协程。端点已文档化于 README（对外契约），
-        # 故保留并修好：① 每轮检测客户端断开（http.disconnect）后退出；② 连续失败达上限即终止。
+        # 故保留并修好：① 每轮检测客户端断开（http.disconnect）后退出；② 连续失败达上限即终止；
+        # ③ 全局并发上限（M-10）：超过即 429，避免耗尽事件循环/连接资源。
         _MAX_CONSECUTIVE_ERRORS = 5
+        with _STATUS_STREAM_LOCK:
+            if _status_stream_active >= _STATUS_STREAM_MAX_ACTIVE:
+                raise HTTPException(429, "too_many_connections")
+            _status_stream_active += 1
 
         async def event_gen() -> AsyncGenerator[str, None]:
-            consecutive_errors = 0
-            while True:
-                if await request.is_disconnected():
-                    return
-                # 39：与 /api/status 共用同一份带 TTL 的单飞快照——
-                # 每个 SSE 连接各自去抢 record_state_lock + shutil.disk_usage 会把「一个
-                # 慢请求停摆一个面板」放大成「一个慢请求停摆所有连接」；
-                # 且失败时只推固定 error code，内部异常原文（绝对路径/Errno）不再进 data 帧。
-                snapshot, _stale = await _get_status_snapshot()
-                if _STATUS_ERROR_CODE in snapshot:
-                    consecutive_errors += 1
-                    yield f"data: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
-                    if consecutive_errors >= _MAX_CONSECUTIVE_ERRORS:
+            global _status_stream_active
+            try:
+                consecutive_errors = 0
+                while True:
+                    if await request.is_disconnected():
                         return
-                else:
-                    consecutive_errors = 0
-                    yield f"data: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
-                await asyncio.sleep(2)
+                    # 39：与 /api/status 共用同一份带 TTL 的单飞快照——
+                    # 每个 SSE 连接各自去抢 record_state_lock + shutil.disk_usage 会把「一个
+                    # 慢请求停摆一个面板」放大成「一个慢请求停摆所有连接」；
+                    # 且失败时只推固定 error code，内部异常原文（绝对路径/Errno）不再进 data 帧。
+                    snapshot, _stale = await _get_status_snapshot()
+                    if _STATUS_ERROR_CODE in snapshot:
+                        consecutive_errors += 1
+                        yield f"data: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
+                        if consecutive_errors >= _MAX_CONSECUTIVE_ERRORS:
+                            return
+                    else:
+                        consecutive_errors = 0
+                        yield f"data: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
+                    await asyncio.sleep(2)
+            finally:
+                with _STATUS_STREAM_LOCK:
+                    _status_stream_active -= 1
 
         return StreamingResponse(event_gen(), media_type="text/event-stream")
 
@@ -1233,15 +1250,24 @@ def create_app(
         # _looks_like_secret_value('***') 恒为 False 使本分支被整条放行；现从 configparser 读未脱敏
         # 原始值，读取失败时降级为空串、不改变写入语义。
         old_value = ""
+        old_value_readable = True
         try:
-            _raw_parser = configparser.ConfigParser(interpolation=None)
+            # 与读侧 web_config / config_read 同口径的容错解析器（strict=False）：默认 strict=True 时
+            # 任一节出现重复键即抛 DuplicateOptionError，会把 old_value 降成空串、令值型凭据的掩码
+            # 守卫失效（A5 实测可把真实凭据覆写成字面 '***'）。
+            _raw_parser = configparser.ConfigParser(interpolation=None, strict=False)
             _ = _raw_parser.read(cast(str, app.state.config_file), encoding=TEXT_ENCODING)
             if _raw_parser.has_option(section, key):
                 old_value = str(_raw_parser.get(section, key) or "")
         except Exception:
-            # 配置不可读时静默降级即可（不吞掉任何安全判定），理由已在上方注释说明
-            old_value = ""
-        if is_sensitive_item(section, key) or _looks_like_secret_value(value) or _looks_like_secret_value(old_value):
+            # 配置确实读不出时按「旧值可能敏感」fail-closed：不得因降级空串放宽下方空值/掩码守卫。
+            old_value_readable = False
+        if (
+            is_sensitive_item(section, key)
+            or _looks_like_secret_value(value)
+            or _looks_like_secret_value(old_value)
+            or not old_value_readable
+        ):
             # 敏感键不得被空值覆盖：面板回显 '***'，用户全选删空后提交 '' 既 ≠ '***' 也 ≠ 旧值，
             # 真实 cookie/token 就被空串静默覆盖。清空敏感凭据必须走显式路径，不能由一次误操作完成。
             if not value.strip():
@@ -1379,54 +1405,69 @@ def create_app(
     def list_files(path: str = "") -> list[dict[str, str | int | float]]:
         # 同步 def（FastAPI 自动派发到 anyio 线程池）——本端点对目录逐项
         # realpath + os.stat，大录像目录/慢盘下是纯阻塞调用。
-        root = cast(str, app.state.downloads_root)
-        target = os.path.realpath(os.path.join(root, path))
-        if not _is_within(target, root):
+        # M-10：入口拒 NUL/控制字符（POSIX realpath 对 NUL 抛 ValueError 未捕获会 500），
+        # 路径解析与各文件系统调用统一收口为 HTTP 错误而不是裸 500。
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
             raise HTTPException(400, i18n_module.tr("非法路径"))
-        if not os.path.exists(target):
-            raise HTTPException(404, i18n_module.tr("路径不存在"))
-        if os.path.isfile(target):
-            st = os.stat(target)
-            return [
-                {
-                    "name": os.path.basename(target),
-                    "type": "file",
-                    "size": st.st_size,
-                    "mtime": st.st_mtime,
-                    "path": path,
-                }
-            ]
-        items: list[dict[str, str | int | float]] = []
-        for name in sorted(os.listdir(target)):
-            full = os.path.join(target, name)
-            # 逐条解析真实路径并校验仍在 downloads 根内，跳过指向 root 之外（或
-            # 逃出根目录）的符号链接，避免列目录泄露根外文件名（信息泄露）。
-            resolved = os.path.realpath(full)
-            if not _is_within(resolved, root):
-                continue
-            # 跟随符号链接 stat 时，悬空（指向不存在目标）的符号链接会抛
-            # FileNotFoundError 导致整个接口 500；此处容错跳过该条目。
-            try:
-                st = os.stat(full)
-            except OSError:
-                continue
-            rel = os.path.relpath(full, root).replace("\\", "/")
-            items.append(
-                {
-                    "name": name,
-                    "type": "dir" if os.path.isdir(full) else "file",
-                    "size": st.st_size if os.path.isfile(full) else 0,
-                    "mtime": st.st_mtime,
-                    "path": rel,
-                }
-            )
-        return items
+        root = cast(str, app.state.downloads_root)
+        try:
+            target = os.path.realpath(os.path.join(root, path))
+            if not _is_within(target, root):
+                raise HTTPException(400, i18n_module.tr("非法路径"))
+            if not os.path.exists(target):
+                raise HTTPException(404, i18n_module.tr("路径不存在"))
+            if os.path.isfile(target):
+                st = os.stat(target)
+                return [
+                    {
+                        "name": os.path.basename(target),
+                        "type": "file",
+                        "size": st.st_size,
+                        "mtime": st.st_mtime,
+                        "path": os.path.relpath(target, root).replace("\\", "/"),
+                    }
+                ]
+            items: list[dict[str, str | int | float]] = []
+            for name in sorted(os.listdir(target)):
+                full = os.path.join(target, name)
+                # 逐条解析真实路径并校验仍在 downloads 根内，跳过指向 root 之外（或
+                # 逃出根目录）的符号链接，避免列目录泄露根外文件名（信息泄露）。
+                resolved = os.path.realpath(full)
+                if not _is_within(resolved, root):
+                    continue
+                # 跟随符号链接 stat 时，悬空（指向不存在目标）的符号链接会抛
+                # FileNotFoundError 导致整个接口 500；此处容错跳过该条目。
+                try:
+                    st = os.stat(full)
+                except OSError:
+                    continue
+                rel = os.path.relpath(full, root).replace("\\", "/")
+                items.append(
+                    {
+                        "name": name,
+                        "type": "dir" if os.path.isdir(full) else "file",
+                        "size": st.st_size if os.path.isfile(full) else 0,
+                        "mtime": st.st_mtime,
+                        "path": rel,
+                    }
+                )
+            return items
+        except HTTPException:
+            raise
+        except (OSError, ValueError) as e:
+            raise HTTPException(400, i18n_module.tr("非法路径")) from e
 
     @_route(app, ["GET"], "/api/files/download")
     def download_file(path: str = "") -> FileResponse:
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
+            raise HTTPException(400, i18n_module.tr("非法路径或文件不存在"))
         root = cast(str, app.state.downloads_root)
-        target = os.path.realpath(os.path.join(root, path))
-        if not _is_within(target, root) or not os.path.isfile(target):
+        try:
+            target = os.path.realpath(os.path.join(root, path))
+            exists = _is_within(target, root) and os.path.isfile(target)
+        except (OSError, ValueError) as e:
+            raise HTTPException(400, i18n_module.tr("非法路径或文件不存在")) from e
+        if not exists:
             raise HTTPException(400, i18n_module.tr("非法路径或文件不存在"))
         # 磁盘文件名过去原样交给 FileResponse(filename=...) 拼进
         # Content-Disposition——Linux 文件名可含 CR/LF/引号，足以注入额外响应头或撕裂

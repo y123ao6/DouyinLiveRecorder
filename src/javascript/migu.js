@@ -322,6 +322,10 @@ async function getDdCalcu(inputUrl) {
     const factorPtr = exports.malloc(factorLen + 1);
     const midPtr = exports.malloc(128);
     const outPtr = exports.malloc(128);
+    // malloc 失败返回 0（NULL）：不判零会让后续写入落到 wasm 线性内存首地址、产出错误签名。
+    if (!useridPtr || !tsPtr || !pidPtr || !cidPtr || !pudPtr || !factorPtr || !midPtr || !outPtr) {
+        throw new Error('wasm malloc failed');
+    }
 
     // 写入数据（视图在每次写入时重建，扩容后依然有效）
     stringToUTF8(userid, useridPtr);
@@ -375,7 +379,11 @@ async function getDdCalcu(inputUrl) {
     }
     // 输出契约（AGENTS.md「migu.js 输出契约为完整签名 URL」）：返回**完整地址**而非仅签名值，
     // spider.get_migu_stream_url 直接使用、不再自行拼接 sv。改这行形态须同步该处。
-    return `${inputUrl}&ddCalcu=${ddCalcu}&sv=${sv}`;
+    // 仅改参数值走 URL API：ddCalcu/sv 逐参数 percent-encode，且已有 query 分隔符不会被猜错。
+    const signedUrl = new URL(inputUrl);
+    signedUrl.searchParams.set('ddCalcu', ddCalcu);
+    signedUrl.searchParams.set('sv', sv);
+    return signedUrl.toString();
 }
 
 const url = process.argv[2];

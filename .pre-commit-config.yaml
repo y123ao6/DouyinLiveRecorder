@@ -18,10 +18,12 @@ repos:
     rev: v5.0.0
     hooks:
       - id: trailing-whitespace
-        # 排除生成物 / 运行期目录，与 pyproject [tool.ruff].extend-exclude 同源
-        exclude: ^(node/|ffmpeg/|downloads/|logs/|\.venv/|__pycache__/|.*\.egg-info/)
+        # 排除生成物 / 运行期目录，与 pyproject [tool.ruff].extend-exclude 同源；
+        # src/javascript/ 受 utils._JS_SHA256_EXPECTED 字节级钉定（.gitattributes 标 -text），
+        # 任何钩子改写字节都会破坏签名校验。
+        exclude: ^(node/|ffmpeg/|downloads/|logs/|\.venv/|__pycache__/|.*\.egg-info/|src/javascript/)
       - id: end-of-file-fixer
-        exclude: ^(node/|ffmpeg/|downloads/|logs/|\.venv/|__pycache__/|.*\.egg-info/)
+        exclude: ^(node/|ffmpeg/|downloads/|logs/|\.venv/|__pycache__/|.*\.egg-info/|src/javascript/)
       - id: check-yaml
       - id: check-toml
       - id: check-added-large-files

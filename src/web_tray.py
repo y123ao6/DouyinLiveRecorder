@@ -297,20 +297,24 @@ class WebConsoleTray:
     def run_event_loop(self, stop_when: "Callable[[], bool] | None" = None) -> None:
         # 阻塞运行 Qt 事件循环（占用调用线程，通常是主线程）；返回即表示应当收尾。
         # stop_when 为 True 时退出循环（web.py 传「uvicorn 服务线程已结束」）。
-        # 未传 stop_when 时定时器照起：它是 Ctrl+C 在 exec() 期间唯一的落地点。
+        # 未传 stop_when 时不启动看门狗（没有退出判据可看）；Ctrl+C 由 web.py 安装的 SIGINT
+        # 处理器直接调用 tray.request_quit() 落地，不依赖本定时器（M-17 纠正原注释）。
         if self.app is None:
             return
-        from PySide6.QtCore import QTimer
+        timer = None
+        if stop_when is not None:
+            from PySide6.QtCore import QTimer
 
-        timer = QTimer(self.app)
-        timer.setInterval(_WATCHDOG_INTERVAL_MS)
-        timer.timeout.connect(lambda: self._poll(stop_when))
-        timer.start()
-        self._timer = timer
+            timer = QTimer(self.app)
+            timer.setInterval(_WATCHDOG_INTERVAL_MS)
+            timer.timeout.connect(lambda: self._poll(stop_when))
+            timer.start()
+            self._timer = timer
         try:
             self.app.exec()
         finally:
-            timer.stop()
+            if timer is not None:
+                timer.stop()
             self._timer = None
 
     def request_quit(self) -> None:

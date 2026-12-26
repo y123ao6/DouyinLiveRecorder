@@ -185,11 +185,14 @@ def install_lock(dir_path: str | Path, file_name: str = _LOCK_FILE_NAME) -> Gene
     # 归一化键：同一目录的不同写法（尾斜杠、大小写、符号链接别名）必须落到同一个进程内键上，
     # 否则嵌套守卫形同虚设。realpath 不要求路径存在，对「目录还不存在」的调用同样安全。
     held_key = os.path.realpath(str(lock_path))
+    reentrant = False
     with _HELD_LOCKS_GUARD:
         if held_key in _HELD_LOCKS:
             # 同进程重入：外层已经持有，本轮直接放行，退出时也**不得**替外层释放。
-            yield True
-            return
+            reentrant = True
+    if reentrant:
+        yield True
+        return
     if not _acquire_lock(lock_path):
         yield False
         return
@@ -419,35 +422,35 @@ def _fetch_asset_digest(asset_url: str) -> str:
     if not api_url:
         return ""
     try:
-        response = requests.get(
+        with requests.get(
             api_url,
             headers={"Accept": "application/vnd.github+json"},
             timeout=(_CONNECT_TIMEOUT, _READ_TIMEOUT),
-        )
-        if response.status_code != 200:
-            # 403（限流）与 404 都在此归一成「取不到」——本模块的降级路径就是为此而设计，把它当错误
-            # 中断安装只会让用户在 GitHub API 限流时完全装不上 ffmpeg。非 200 一律不采信载荷：201/500
-            # 的响应体里同样可能带 assets 数组，闸门摘掉就等于拿错误页的 digest 当官方期望值。
-            # 回归锁：tests/test_ffmpeg_linux_download.py::TestApiStatusGate::test_non_200_status_never_trusts_payload。
-            logger.debug(
-                i18n.tr(
-                    "未取得 ffmpeg 官方 SHA256（API 返回 {status}）: {masked_url}",
-                    status=response.status_code,
-                    masked_url=_mask(api_url),
+        ) as response:
+            if response.status_code != 200:
+                # 403（限流）与 404 都在此归一成「取不到」——本模块的降级路径就是为此而设计，把它当错误
+                # 中断安装只会让用户在 GitHub API 限流时完全装不上 ffmpeg。非 200 一律不采信载荷：201/500
+                # 的响应体里同样可能带 assets 数组，闸门摘掉就等于拿错误页的 digest 当官方期望值。
+                # 回归锁：tests/test_ffmpeg_linux_download.py::TestApiStatusGate::test_non_200_status_never_trusts_payload。
+                logger.debug(
+                    i18n.tr(
+                        "未取得 ffmpeg 官方 SHA256（API 返回 {status}）: {masked_url}",
+                        status=response.status_code,
+                        masked_url=_mask(api_url),
+                    )
                 )
-            )
-            return ""
-        # 取 assets 这步必须留在 try 内，且形态归一交给 _payload_assets：原实现把 payload.get("assets")
-        # 放在 try **之外**，于是「API 以 200 回数组载荷」这条真实可发生的畸形形态会抛 AttributeError
-        # 穿出本函数，被入口 catch-all 归成「直下安装异常」，而「任何异常一律回 ""（= 走降级）」被偷换成 fatal。
-        # response.json() 整份物化无上限——GitHub API 应答被投毒成 GB 级时可在
-        # 启动期耗尽内存。先按字节限长读取（判据复用 node_install._read_small_document_capped，常量
-        # 与另两条文档链同值但按上方约定各自持有），超限抛出后由本函数既有 except 记 debug
-        # 「请求异常」回 ""，与「取不到官方哈希」既有降级口径同流。
-        raw_text = _read_small_document_capped(response, _OFFICIAL_DOC_MAX_BYTES)
-        if raw_text is None:
-            raise ValueError(f"GitHub API 应答超过 {_OFFICIAL_DOC_MAX_BYTES} 字节上限，已拒绝物化")
-        return _digest_from_assets(_payload_assets(json.loads(raw_text)), _asset_name(asset_url))
+                return ""
+            # 取 assets 这步必须留在 try 内，且形态归一交给 _payload_assets：原实现把 payload.get("assets")
+            # 放在 try **之外**，于是「API 以 200 回数组载荷」这条真实可发生的畸形形态会抛 AttributeError
+            # 穿出本函数，被入口 catch-all 归成「直下安装异常」，而「任何异常一律回 ""（= 走降级）」被偷换成 fatal。
+            # response.json() 整份物化无上限——GitHub API 应答被投毒成 GB 级时可在
+            # 启动期耗尽内存。先按字节限长读取（判据复用 node_install._read_small_document_capped，常量
+            # 与另两条文档链同值但按上方约定各自持有），超限抛出后由本函数既有 except 记 debug
+            # 「请求异常」回 ""，与「取不到官方哈希」既有降级口径同流。
+            raw_text = _read_small_document_capped(response, _OFFICIAL_DOC_MAX_BYTES)
+            if raw_text is None:
+                raise ValueError(f"GitHub API 应答超过 {_OFFICIAL_DOC_MAX_BYTES} 字节上限，已拒绝物化")
+            return _digest_from_assets(_payload_assets(json.loads(raw_text)), _asset_name(asset_url))
     except Exception as e:
         logger.debug(
             i18n.tr(
@@ -569,7 +572,8 @@ def _verify_archive(archive: Path, official: str, dest_dir: Path, source_url: st
             return False
         return True
     try:
-        hash_file.write_text(current, encoding="ascii")
+        if not utils.atomic_write_text(hash_file, current, encoding="ascii"):
+            raise OSError("atomic write failed")
         removed = _prune_stale_baselines(dest_dir, hash_file)
         # 首次记账必须 warning（与 Windows master 侧同一档）：这是「本次没有可比对期望值」的唯一书面证据。
         logger.warning(
@@ -668,6 +672,28 @@ def _download(archive_url: str, archive: Path) -> bool:
     return False
 
 
+_TAR_MAX_ENTRY_BYTES = 4 * 1024 * 1024 * 1024
+_TAR_MAX_TOTAL_BYTES = 8 * 1024 * 1024 * 1024
+_TAR_MAX_RATIO = 100
+
+
+def _check_tar_member_limits(tf: tarfile.TarFile, archive: Path) -> None:
+    # 解压前按成员声明尺寸累计，判据与 src.utils.unzip_file 同值（单文件 4GB / 累计 8GB / 压缩比 100x），
+    # 防高压缩比 tar.xz 在 extractall 时写满目标卷或撑爆内存。
+    archive_size = max(1, archive.stat().st_size)
+    total = 0
+    for member in tf.getmembers():
+        if not member.isreg():
+            continue
+        if member.size > _TAR_MAX_ENTRY_BYTES:
+            raise ValueError(f"tar 成员 {member.name} 超过单文件解压上限 {_TAR_MAX_ENTRY_BYTES} 字节")
+        total += member.size
+        if total > _TAR_MAX_TOTAL_BYTES:
+            raise ValueError(f"tar 累计解压字节超过上限 {_TAR_MAX_TOTAL_BYTES} 字节")
+        if member.size > 10 * 1024 * 1024 and total > archive_size * _TAR_MAX_RATIO:
+            raise ValueError("tar 解压压缩比超过上限（疑似解压炸弹）")
+
+
 def _install_binaries(archive: Path, ffmpeg_dir: Path) -> list[str]:
     # 递归按名取件（与 build_exe._extract_linux_ffmpeg_binaries 同一判据）：BtbN 顶层目录名带构建号，
     # 写死 <顶层>/bin/ 会让「解包成功但一件没拷」重新变成一行 warning。分「先全量定位 / 后统一落位」
@@ -679,6 +705,8 @@ def _install_binaries(archive: Path, ffmpeg_dir: Path) -> list[str]:
     located: dict[str, Path] = {}
     with tempfile.TemporaryDirectory(dir=ffmpeg_dir.parent) as tmp:
         with tarfile.open(archive, "r:xz") as tf:
+            # M-09：解压前按成员尺寸/压缩比限长，防 tar 炸弹（filter="data" 只防路径穿越，不管体积）。
+            _check_tar_member_limits(tf, archive)
             # MI-26 同源：显式传 filter，不依赖解释器默认值（防低版本回归出路径穿越）。
             tf.extractall(tmp, filter="data")
         root = Path(tmp)

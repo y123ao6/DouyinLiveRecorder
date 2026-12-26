@@ -71,6 +71,7 @@ cover/
 # 排查 / 测试期的一次性临时脚本与其输出（仅兜底；收尾仍须按 AGENTS.md「测试收尾清理临时脚本」删除）
 *_tmp_*.py
 tmp_*.py
+mock_*.py
 *_tmp_*.txt
 tmp_*.txt
 
@@ -215,8 +216,9 @@ cython_debug/
 # ---------------- DouyinLiveRecorder 项目专用配置 ----------------
 # 配置文件（含敏感信息：录制账号 Cookie / 代理 / Web 密码等，禁止提交真实值）
 # config/config.ini 当前以脱敏基线模板形式被跟踪；本规则不隐藏其已跟踪改动，只阻止删除后或新增副本误入库。
-config/config.ini
-config/URL_config.ini
+config/*.ini
+config/icons/
+config/fonts/
 
 # FFmpeg 二进制文件（Windows 分发用；容器内改用 apt 安装，故忽略宿主机二进制）
 ffmpeg/*.exe
@@ -238,9 +240,7 @@ logs/
 *.jsonl
 
 # .mo 编译翻译文件随仓库分发（gettext 运行时必需，不忽略）
-# 注：下面一条是空规则——compile_po.py 真身在 scripts/ 下，i18n/ 内从来没有该文件
-# （与 .dockerignore 侧 MID-2255 已删除的同名规则同源核对）
-i18n/**/compile_po.py
+# （空规则 i18n/**/compile_po.py 已删除：真身在 scripts/，与 .dockerignore 同源）
 
 # Windows 特定文件
 Thumbs.db

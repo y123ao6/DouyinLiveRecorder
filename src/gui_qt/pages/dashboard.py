@@ -21,7 +21,6 @@ from ..widgets import Card, StatusDot, action_button, card_layout, connect_click
 class DashboardPage(QWidget):
     # 信息网格的键与 _build_info_grid 的 items 一一对应：窗口层按这个顺序逐项写入
     # 周期刷新的值，缺项由 set_info 回落成 "-"，不至于让某一格停在上一语言的值上。
-    INFO_KEYS: tuple[str, ...] = ("interval", "format", "tray", "time")
 
     def __init__(self, parent: QWidget | None = None) -> None:
         # 三张卡（状态 / 控制 / 快捷操作）自上而下堆叠，卡片本身不给 stretch：

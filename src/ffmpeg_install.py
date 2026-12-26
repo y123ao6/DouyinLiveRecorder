@@ -216,11 +216,14 @@ def install_lock(dir_path: str | Path, file_name: str = _LOCK_FILE_NAME) -> Gene
     # 归一化键：同一目录的不同写法（尾斜杠、大小写、符号链接别名）必须落到同一个进程内键上，
     # 否则嵌套守卫形同虚设。realpath 不要求路径存在，对「目录还不存在」的调用同样安全。
     held_key = os.path.realpath(str(lock_path))
+    reentrant = False
     with _HELD_LOCKS_GUARD:
         if held_key in _HELD_LOCKS:
             # 同进程重入：外层已经持有，本轮直接放行，退出时也**不得**替外层释放。
-            yield True
-            return
+            reentrant = True
+    if reentrant:
+        yield True
+        return
     if not _acquire_lock(lock_path):
         yield False
         return
@@ -543,7 +546,8 @@ def _record_zip_sha256(zip_path: Path, hash_file: Path, current_hash: str) -> No
     # 显式告警并列出被取代的基准，便于用户复核两次哈希是否来自可信渠道。
     stale = sorted(p.name for p in zip_path.parent.glob(f"_ffmpeg_official*{_HASH_SUFFIX}") if p.name != hash_file.name)
     try:
-        hash_file.write_text(current_hash, encoding="ascii")
+        if not utils.atomic_write_text(hash_file, current_hash, encoding="ascii"):
+            raise OSError("atomic write failed")
         if stale:
             logger.warning(
                 i18n.tr(

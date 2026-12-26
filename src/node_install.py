@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
+import functools
 import os
 import platform
 import re
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import distro
@@ -161,7 +163,8 @@ def _record_zip_sha256(zip_path: Path, hash_file: Path, current_hash: str) -> No
     # 把本次实算哈希写进旁路基准（TOFU 的「记录」侧）：权威校验通过时同样记录，
     # 这样将来某次取不到官方文档时手上仍有一份可比对的基准。
     try:
-        hash_file.write_text(current_hash, encoding="ascii")
+        if not utils.atomic_write_text(hash_file, current_hash, encoding="ascii"):
+            raise OSError("atomic write failed")
         logger.debug(i18n.tr("首次下载 Node.js SHA256 已记录：{current_hash}", current_hash=current_hash))
     except OSError as e:
         logger.warning(i18n.tr("写入 SHA256 缓存失败（不影响本次安装）: {e}", e=e))
@@ -213,7 +216,7 @@ def _check_or_record_zip_sha256(zip_path: Path, official_hash: str = "", source_
             masked_url=masked_url,
         )
     )
-    if hash_file.exists():
+    if has_baseline:
         # 与 ffmpeg 三链的 fail-closed 裁决对齐（ffmpeg_install 同分支已统一口径）。基准**存在**
         # 却读不出来 = 本机那份可信基准处于不可信状态，必须删包拒装；旧实现
         # warning 后 return True 放行——官方文档不可达时 TOFU 是最后一道完整性检查，磁盘异常令其
@@ -254,6 +257,29 @@ def _check_or_record_zip_sha256(zip_path: Path, official_hash: str = "", source_
     return True
 
 
+def _with_node_install_lock(func: Callable[[], bool]) -> Callable[[], bool]:
+    # 目录级互斥（M-07）：复用 ffmpeg 安装链的 install_lock（同目录共享同一把锁），避免两实例
+    # 并发下载同版本时互删共享 zip/哈希文件；延迟 import 避开 ffmpeg_install → node_install 的单向依赖。
+    @functools.wraps(func)
+    def wrapped() -> bool:
+        from .ffmpeg_install import install_lock
+
+        with install_lock(execute_dir) as lock_held:
+            if not lock_held:
+                logger.warning(
+                    i18n.tr(
+                        "type: {type_name}, Node.js installation failed {e}",
+                        type_name="InstallLock",
+                        e="Another installer holds this directory; skipping",
+                    )
+                )
+                return False
+            return func()
+
+    return wrapped
+
+
+@_with_node_install_lock
 def install_nodejs_windows() -> bool:
     # 在 Windows 系统上安装 Node.js，从 npmmirror 下载最新稳定版
     try:
@@ -301,15 +327,21 @@ def install_nodejs_windows() -> bool:
         # _check_or_record_zip_sha256 把**错误哈希固化为基线**，解压再抛 BadZipFile 被外层
         # except 吞掉；下次运行 zip 仍在且「哈希匹配」→ 永久失败且不自愈（只能手工删目录）。
         # 与 ffmpeg_install 的 _is_valid_zip 判据对齐：非有效 zip 即删除重下。
-        if Path(zip_file_path).exists() and is_valid_zip(zip_file_path):
+        # 悬空/有效符号链接占位即视为无效缓存（不得复用，也不得写穿链接）：unlink 只删链接本身，
+        # 删不掉即拒装；普通残缺缓存删除失败仍走下方覆盖写（既有行为）。
+        _zip_path_obj = Path(zip_file_path)
+        _is_symlink_zip = _zip_path_obj.is_symlink()
+        if not _is_symlink_zip and _zip_path_obj.exists() and is_valid_zip(zip_file_path):
             logger.debug("Node.js installation file already exists, start install...")
         else:
-            if Path(zip_file_path).exists():
+            if _is_symlink_zip or _zip_path_obj.exists():
                 logger.warning("检测到残缺的 Node.js 压缩包缓存，删除后重新下载")
                 try:
-                    Path(zip_file_path).unlink()
+                    _zip_path_obj.unlink()
                 except OSError as e:
                     logger.warning(i18n.tr("删除残缺压缩包失败: {e}", e=e))
+                    if _is_symlink_zip:
+                        return False
             with requests.get(url, stream=True, timeout=30) as response:
                 response.raise_for_status()
                 total_size = int(response.headers.get("Content-Length", 0))
@@ -324,7 +356,16 @@ def install_nodejs_windows() -> bool:
                 with tqdm(
                     total=total_size, unit="B", unit_scale=True, ncols=100, desc=f"Downloading Node.js ({version})"
                 ) as t:
-                    with open(zip_file_path, "wb") as f:
+                    from .ffmpeg_install import open_exclusive
+
+                    try:
+                        _sink = open_exclusive(zip_file_path)
+                    except FileExistsError:
+                        # 删除失败但确为普通残缺文件（非链接）：保留既有「覆盖写」行为。
+                        if Path(zip_file_path).is_symlink():
+                            return False
+                        _sink = open(zip_file_path, "wb")
+                    with _sink as f:
                         for data in response.iter_content(block_size):
                             _written += len(data)
                             if _written > _limit:

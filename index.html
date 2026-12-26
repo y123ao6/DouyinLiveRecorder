@@ -163,7 +163,7 @@
 	    <script>
         function httpToHttps(url) {
             if (url.startsWith("http://")) {
-                return url.replace("http://", "https://");
+                return "https://" + url.slice(7);
             }
             return url;
         }

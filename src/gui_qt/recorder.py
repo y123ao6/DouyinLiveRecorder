@@ -347,6 +347,14 @@ class RecorderController(QObject):
         worker.start()
 
     def _stop_worker_body(self) -> None:
+        # L-03：无论正常返回/早退/异常都必须摘掉 _stop_inflight，否则死线程引用滞留，
+        # 下一次停止会被 _current_stop_worker/join 误判为有在途停止。
+        try:
+            self._stop_worker_body_impl()
+        finally:
+            self._finish_stop_worker()
+
+    def _stop_worker_body_impl(self) -> None:
         proc = self._process
         session = self._session_id
         if proc is None:

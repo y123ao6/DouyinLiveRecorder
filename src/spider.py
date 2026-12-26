@@ -9,7 +9,6 @@ import threading
 import time
 import urllib.parse
 import uuid
-from operator import itemgetter
 from typing import Optional, cast
 
 # JS 执行引擎统一用 exejs（PyExecJS 的活跃维护继任者）。PyExecJS 已从依赖清单摘除并停止维护，
@@ -90,6 +89,20 @@ OptionalStreamDict = dict[str, str | bool] | None
 
 # 模块级预编译正则（m3u8 带宽提取、抖音 HEVC FLV 提取）：解析每房间每轮多次触发，预编译省去重复编译、匹配语义不变。
 _BANDWIDTH_PATTERN = re.compile(r"BANDWIDTH=(\d+)")
+
+
+def _sort_play_urls_by_bandwidth(resp: str, play_url_list: list[str]) -> list[str]:
+    # m3u8 候选按 BANDWIDTH 降序（L-03：三处实现分叉，统一为同一 helper）。
+    # 长度不一致/缺带宽时用 .get(purl, 0) 兜底，避免 zip 截断后裸下标 KeyError。
+    bandwidth_list = cast(list[str], _BANDWIDTH_PATTERN.findall(resp))
+    if not bandwidth_list:
+        return play_url_list
+    url_to_bandwidth = {
+        purl: int(bandwidth) for bandwidth, purl in zip(bandwidth_list, play_url_list) if bandwidth.isdigit()
+    }
+    return sorted(play_url_list, key=lambda purl: url_to_bandwidth.get(purl, 0), reverse=True)
+
+
 _DOUYIN_HEVC_FLV_PATTERN = re.compile(r'(https?://[^\s"\']*stream-\d{10,}(?!_[a-z0-9]+)\.flv(?:[^"\']|\\u0026)+)')
 
 # PopkonTV 应用级固定 API 凭据（非用户私人凭据，嵌入于其客户端、无法从主页动态获取）。
@@ -150,9 +163,9 @@ _SHOPEE_ALLOWED_HOST_SUFFIXES = (
 )
 
 
-def _shopee_is_allowed_host(url: str) -> bool:
-    # 落地页/接口 host 是否落在 Shopee 域族内。用「精确等于或 . 后缀」判定，防 evil-shopee.sg /
-    # shopee.sg.evil.com 这类后缀伪装（裸 endswith 会把 notshopee.sg 也放行）——与小红书同判据。
+def _host_in_allowed_suffixes(url: str, allowed_suffixes: tuple[str, ...]) -> bool:
+    # host 是否落在平台官方域族内：用「精确等于或 . 后缀」判定，防 evil-shopee.sg /
+    # shopee.sg.evil.com 这类后缀伪装（裸 endswith 会把 notshopee.sg 也放行）；传入域族必须逐段枚举。
     # 额外显式拒绝 userinfo（netloc 含 @）：urlparse 把 https://live.shopee.sg@127.0.0.1/ 的
     # hostname 解成 @ **之后**的 127.0.0.1，真实连接目标是回环而非白名单域，故「hostname 看着像
     # 官方域」在这种输入上不成立，必须整条拒掉。
@@ -162,10 +175,32 @@ def _shopee_is_allowed_host(url: str) -> bool:
         return False
     if "@" in parsed.netloc:
         return False
-    host = (parsed.hostname or "").lower()
+    host = (parsed.hostname or "").lower().rstrip(".")
     if not host:
         return False
-    return any(host == suffix or host.endswith("." + suffix) for suffix in _SHOPEE_ALLOWED_HOST_SUFFIXES)
+    return any(host == suffix or host.endswith("." + suffix) for suffix in allowed_suffixes)
+
+
+def _shopee_is_allowed_host(url: str) -> bool:
+    # 落地页/接口 host 是否落在 Shopee 域族内（与小红书同判据，见 _SHOPEE_ALLOWED_HOST_SUFFIXES 注释）。
+    return _host_in_allowed_suffixes(url, _SHOPEE_ALLOWED_HOST_SUFFIXES)
+
+
+# S-01：携带 Cookie 的首请求只能发往平台官方域族；第三方分享/落地页在 host 校验之前不得收到凭据。
+_BIGO_ALLOWED_HOST_SUFFIXES = ("bigo.tv",)
+_LIVEME_ALLOWED_HOST_SUFFIXES = ("liveme.com",)
+_HUAJIAO_ALLOWED_HOST_SUFFIXES = ("huajiao.com",)
+_JD_ALLOWED_HOST_SUFFIXES = ("jd.com", "jd.hk", "360buy.com", "3.cn")
+
+
+def _headers_without_cookie_for_untrusted_host(
+    url: str, headers: dict[str, str], allowed_suffixes: tuple[str, ...]
+) -> dict[str, str]:
+    # 首请求前按目标 host 决定是否携带 Cookie：非官方域（任意第三方落地页）剥离 Cookie，返回浅拷贝
+    # 以免污染后续对官方接口调用所需的完整 headers；畸形/缺 host 同样按不可信处理。
+    if _host_in_allowed_suffixes(url, allowed_suffixes):
+        return headers
+    return {key: value for key, value in headers.items() if key.lower() != "cookie"}
 
 
 def _safe_extract_id(url: str, default: str = "") -> str:
@@ -210,6 +245,7 @@ _TWITCH_BROWSER_VERSION = _TWITCH_WEB_UA.split("rv:", 1)[-1].split(")", 1)[0]  #
 
 
 def invalidate_kuaishou_did_cache(proxy_addr: OptionalStr = None) -> None:
+    # 缓存失效公共入口（供测试与排障使用；当前生产解析链不调用，保留以对齐失效语义）。
     # 使进程内快手 did 缓存失效：平台侧作废 did 时由调用方主动失效，
     # 同时清 cookie_cache 通用缓存中本凭据的 singleflight 键（TTL 30 分钟，
     # 只清模块全局会被通用缓存继续喂回同一份被拒值——与 bili buvid 同型问题）。
@@ -227,6 +263,7 @@ def invalidate_kuaishou_did_cache(proxy_addr: OptionalStr = None) -> None:
 
 
 def invalidate_twitch_client_id_cache(proxy_addr: OptionalStr = None) -> None:
+    # 缓存失效公共入口（用途同 invalidate_kuaishou_did_cache，生产解析链不调用）。
     # 使进程内 Twitch Client-Id 缓存失效（同 invalidate_kuaishou_did_cache 口径）
     global _cached_twitch_client_id, _cached_twitch_client_id_ts, _cached_twitch_client_id_proxy
     with _twitch_client_id_lock:
@@ -581,11 +618,7 @@ async def get_play_url_list(
                 continue
             if urllib.parse.urlparse(line).path.endswith(".m3u8"):
                 play_url_list.append(urllib.parse.urljoin(m3u8, line))
-    bandwidth_pattern = _BANDWIDTH_PATTERN
-    bandwidth_list = cast(list[str], bandwidth_pattern.findall(resp))
-    if bandwidth_list and len(bandwidth_list) == len(play_url_list):
-        url_to_bandwidth = {url: int(bandwidth) for bandwidth, url in zip(bandwidth_list, play_url_list)}
-        play_url_list = sorted(play_url_list, key=lambda url: url_to_bandwidth[url], reverse=True)
+    play_url_list = _sort_play_urls_by_bandwidth(resp, play_url_list)
     return play_url_list
 
 
@@ -907,13 +940,9 @@ async def _inject_origin_and_hevc(
                     candidate = candidate_raw if isinstance(candidate_raw, str) else ""
                     if not candidate:
                         continue
-                    try:
-                        cand_data = cast(dict[str, object], _loads_dict(candidate).get("data") or {})
-                    except json.JSONDecodeError, TypeError:
-                        # JSONDecodeError 分支是死防御：_loads_dict 内部已捕获
-                        # JSONDecodeError 并回 {}（见其函数头注释），本处永远不会收到该异常——不得把
-                        # 本分支解读为「此处有 JSON 解析防线」；TypeError 兜 candidate 非 str 的残余面。
-                        continue
+                    # candidate 已在上方归一为非空 str；_loads_dict 内部已捕获 JSONDecodeError
+                    # 并回 {}，故此处无需再包一层不可能命中的异常处理。
+                    cand_data = cast(dict[str, object], _loads_dict(candidate).get("data") or {})
                     if "origin" not in cand_data:
                         continue
                     if not first_candidate:
@@ -925,9 +954,8 @@ async def _inject_origin_and_hevc(
                             "VCodec", ""
                         )
                         codec = codec_val if isinstance(codec_val, str) else ""
-                    except json.JSONDecodeError, KeyError, TypeError:
-                        # JSONDecodeError 分支是死防御（同上：_loads_dict 已内捕），
-                        # KeyError/TypeError 才是本处的真实防御面。
+                    except KeyError, TypeError:
+                        # 仅有 origin 但缺 main 或 main 非 dict 时走此分支。
                         codec = ""
                     if "h265" in codec.lower() or "hevc" in codec.lower():
                         hevc_candidate = candidate
@@ -1986,10 +2014,13 @@ async def get_bilibili_stream_data(
     # JSONDecodeError/KeyError 会被装饰器直接吞掉，绕过下方的 getRoomPlayInfo 回退与
     # 「-352 一眼可见」告警；解析失败回 {} 后 code 判定自然落入 else，补救链恢复可用。
     json_data = _loads_dict(json_str)
-    # B站 get_play_url 仅 code==0 返回有效 durl，否则无源
-    if json_data.get("code") == 0:
-        play_data = cast(dict[str, object], json_data.get("data") or {})
-        durl_list = cast(list[dict[str, object]], play_data.get("durl", []))
+    # B站 get_play_url 仅 code==0 且 durl 为列表时视为有效；durl 为 null/非列表属响应畸形，
+    # 不得直返 None 跳过后面的 v2 getRoomPlayInfo 主回退（M-13）。
+    _play_data_obj = json_data.get("data")
+    play_data = cast(dict[str, object], _play_data_obj) if isinstance(_play_data_obj, dict) else {}
+    _raw_durl = play_data.get("durl")
+    if json_data.get("code") == 0 and isinstance(_raw_durl, list):
+        durl_list = [item for item in _raw_durl if isinstance(item, dict)]
         # durl 为空即无可用清晰度，返回 None
         if not durl_list:
             return None
@@ -2832,8 +2863,14 @@ async def get_bigo_stream_url(
 
     # 非 bigo.tv 域名（分享/第三方落地页）要先从 og meta 的 web:url 取真实地址，
     # 再从 &h= 截出 room_id；bigo.tv 直链则直接取 &h= 或路径末段作为 room_id。
-    if "bigo.tv" not in url:
-        html_str = await async_req(url, proxy_addr=proxy_addr, headers=headers)
+    # host 用精确/点后缀判定（子串判定会把 bigo.tv.evil.com 误当官方直链）；非官方域的首请求
+    # 不携带 Cookie（后续接口固定打 ta.bigo.tv，仍用完整 headers）。
+    if not _host_in_allowed_suffixes(url, _BIGO_ALLOWED_HOST_SUFFIXES):
+        html_str = await async_req(
+            url,
+            proxy_addr=proxy_addr,
+            headers=_headers_without_cookie_for_untrusted_host(url, headers, _BIGO_ALLOWED_HOST_SUFFIXES),
+        )
         html_str = _get_str_response(html_str)
         web_url_match = re.search(
             '<meta data-n-head="ssr" data-hid="al:web:url" property="al:web:url" content="(.*?)">', html_str
@@ -2879,8 +2916,6 @@ async def get_bigo_stream_url(
             _warn_api_abnormal(json_str, "Bigo getInternalStudioInfo", "data.hls_src", json_data)
             return result
         live_title = _dig_str(studio_info, "roomTopic")
-        result["m3u8_url"] = m3u8_url
-        result["record_url"] = m3u8_url
         result |= {"title": live_title, "is_live": True, "m3u8_url": m3u8_url, "record_url": m3u8_url}
     # 未开播且接口没返回昵称时，退回抓房间页从 <title>/og:title 抠主播名（仅补全信息，不影响录制判定）。
     elif result["anchor_name"] == "":
@@ -3090,7 +3125,7 @@ async def get_sooplive_tk(
         "is_revive": "false",
     }
 
-    url2 = f"https://live.sooplive.co.kr/afreeca/player_live_api.php?bjid={bj_id}"
+    url2 = f"https://live.sooplive.co.kr/afreeca/player_live_api.php?bjid={urllib.parse.quote(bj_id, safe='')}"
     json_str = await async_req(url=url2, proxy_addr=proxy_addr, headers=headers, data=data, abroad=True)
     json_str = _get_str_response(json_str)
     # CHANNEL 缺失既可能是「房间不存在」也可能是风控壳页；归因日志只带接口的
@@ -3129,7 +3164,7 @@ async def _get_soop_channel_info_global(bj_id: str, proxy_addr: OptionalStr = No
     # 获取 SOOP 频道信息：返回 "nickname-channelId" 复合串作为房间 key——频道号 bj_id
     # 非稳定房间标识，用昵称+频道号唯一化，避免不同主播复用同一 bj_id 时录制串台。
     headers = get_soop_headers(cookies)
-    api = "https://api.sooplive.com/v2/channel/info/" + str(bj_id)
+    api = "https://api.sooplive.com/v2/channel/info/" + urllib.parse.quote(str(bj_id), safe="")
     json_str = await async_req(api, proxy_addr=proxy_addr, headers=headers)
     json_str = _get_str_response(json_str)
     # 不存在/已注销频道回不含 streamerChannelInfo 的信封（或风控 HTML），裸索引会抛错被
@@ -3151,7 +3186,7 @@ async def _get_soop_stream_info_global(
     # 获取 SOOP 直播流信息：返回 (isStream, title)；isStream 驱动 is_live 判定，标题用于
     # 录制文件名。接口对游客开放、无需登录 cookie。
     headers = get_soop_headers(cookies)
-    api = "https://api.sooplive.com/v2/stream/info/" + str(bj_id)
+    api = "https://api.sooplive.com/v2/stream/info/" + urllib.parse.quote(str(bj_id), safe="")
     json_str = await async_req(api, proxy_addr=proxy_addr, headers=headers)
     json_str = _get_str_response(json_str)
     # 本函数返回二元组且调用点直接解包：结构异常时必须回「未开播 + 空标题」而不是 None
@@ -3195,13 +3230,10 @@ async def _fetch_web_stream_data_global(
                 line = i.strip()
                 if not line.startswith("#") and line:
                     play_url_list.append(urllib.parse.urljoin(m3u8, line))
-            bandwidth_pattern = _BANDWIDTH_PATTERN
-            bandwidth_list = bandwidth_pattern.findall(resp)
-            url_to_bandwidth = {purl: int(bandwidth) for bandwidth, purl in zip(bandwidth_list, play_url_list)}
-            play_url_list = sorted(play_url_list, key=lambda purl: url_to_bandwidth.get(purl, 0), reverse=True)
+            play_url_list = _sort_play_urls_by_bandwidth(resp, play_url_list)
             return play_url_list
 
-        m3u8_url = "https://global-media.sooplive.com/live/" + bj_id + "/master.m3u8"
+        m3u8_url = "https://global-media.sooplive.com/live/" + urllib.parse.quote(bj_id, safe="") + "/master.m3u8"
         result |= {
             "is_live": True,
             "title": title,
@@ -3277,12 +3309,7 @@ async def get_sooplive_stream_data(
         for i in resp.split("\n"):
             if i.startswith("auth_playlist"):
                 play_url_list.append(url_prefix + i.strip())
-        bandwidth_pattern = _BANDWIDTH_PATTERN
-        bandwidth_list = bandwidth_pattern.findall(resp)
-        url_to_bandwidth = {purl: int(bandwidth) for bandwidth, purl in zip(bandwidth_list, play_url_list)}
-        # 排序取值必须带 .get(purl, 0) 兜底：zip 会在较短一侧截断，长度不一致时尾部 URL
-        # 不在字典里，裸下标 KeyError 会被装饰器吞成「未开播」。缺带宽的 URL 排到末尾即可。
-        play_url_list = sorted(play_url_list, key=lambda purl: url_to_bandwidth.get(purl, 0), reverse=True)
+        play_url_list = _sort_play_urls_by_bandwidth(resp, play_url_list)
         return play_url_list
 
     # anchor_name 为空说明接口未返回公开直播间信息（成人房/未登录/房间异常），需按 data.code
@@ -3311,7 +3338,16 @@ async def get_sooplive_stream_data(
                 return _result
             _anchor_name, _broad_no = _info
             _view_url_data = await get_sooplive_cdn_url(_broad_no, proxy_addr=proxy_addr)
-            _view_url = cast(str, _view_url_data.get("view_url", ""))
+            _view_url = _dig_str(_view_url_data, "view_url")
+            if not _view_url:
+                # CDN 分配失败（空/非字符串 view_url）不得拼出 "?aid=KEY" 假地址
+                _warn_api_abnormal(
+                    json.dumps(_view_url_data, ensure_ascii=False),
+                    "SOOP broad_stream_assign",
+                    "view_url",
+                    _view_url_data,
+                )
+                return _result
             _m3u8_url = _view_url + "?aid=" + aid_token
             _result |= {
                 "anchor_name": _anchor_name,
@@ -3827,8 +3863,8 @@ async def get_flextv_stream_url(url: str, proxy_addr: OptionalStr = None, cookie
     if sources and isinstance(sources, list) and len(sources) > 0:
         first_source = sources[0]
         if isinstance(first_source, dict):
-            play_url = cast(str, first_source.get("url", ""))
-            return play_url
+            play_url = _dig_str(first_source, "url")
+            return play_url or None
     return None
 
 
@@ -4183,7 +4219,7 @@ async def get_popkontv_stream_data(
         # lookahead 兼收 & / # / 串尾三形态，与同文件 rid= / castId= 写法一致。
         anchor_id_match = re.search("mcid=(.*?)(?=&|#|$)", url)
     else:
-        anchor_id_match = re.search("castId=(.*?)(?=&|$)", url)
+        anchor_id_match = re.search("castId=(.*?)(?=&|#|$)", url)
     if not anchor_id_match:
         raise ValueError("Failed to find anchor id in url")
     anchor_id = anchor_id_match.group(1)
@@ -4396,6 +4432,12 @@ async def get_popkontv_stream_url(
             json_str = await fetch_data(headers, current_partner_code)
             json_str = _get_str_response(json_str)
             json_data = _loads_dict(json_str)
+            retry_status_cd = _dig_str(json_data, "statusCd")
+            if retry_status_cd != "L0000":
+                _warn_api_abnormal(json_str, "PopkonTV castwatchonoffguest(重试)", "statusCd", json_data)
+                raise RuntimeError(
+                    f"Failed to retrieve live stream source after L0001 retry, statusCd={retry_status_cd!r}"
+                )
             m3u8_url = _dig_str(json_data, "data", "castHlsUrl")
             if not m3u8_url:
                 _warn_api_abnormal(json_str, "PopkonTV castwatchonoffguest", "data.castHlsUrl", json_data)
@@ -4628,7 +4670,7 @@ async def get_baidu_stream_data(
         "action": "star",
         "service": "bdbox",
         "osname": "baiduboxapp",
-        "data": '{"data":{"room_id":"' + room_id + '","device_id":"h5-683e85bdf741bf2492586f7ca39bf465",'
+        "data": '{"data":{"room_id":' + json.dumps(room_id) + ',"device_id":' + json.dumps(uid) + ","
         '"source_type":0,"osname":"baiduboxapp"},"replay_slice":0,'
         '"nid":"","schemeParams":{"src_pre":"pc","src_suf":"other",'
         '"bd_vid":"","share_uid":"","share_cuk":"","share_ecid":"",'
@@ -4675,7 +4717,9 @@ async def get_baidu_stream_data(
             for i in play_url_list:
                 flv = _dig_str(i, "urls", "flv")
                 flv_id = flv.rsplit(".", maxsplit=1)[0].rsplit("/", maxsplit=1)
-                url_list.append(prefix + (flv_id[1] if len(flv_id) > 1 else "") + ".m3u8")
+                stream_id = flv_id[1] if len(flv_id) > 1 else ""
+                if stream_id:
+                    url_list.append(prefix + stream_id + ".m3u8")
         else:
             # 结构二：url_list 嵌套 urls[0].hls（带查询参数），同样剥查询+host 取流 id
             play_url_list = _dig_list(data, "video", "url_list")
@@ -4683,7 +4727,9 @@ async def get_baidu_stream_data(
                 urls = _dig_list(i, "urls")
                 hls = _dig_str(urls[0], "hls") if urls else ""
                 hls_id = hls.rsplit("?", maxsplit=1)[0].rsplit("/", maxsplit=1)
-                url_list.append(prefix + (hls_id[1] if len(hls_id) > 1 else ""))
+                stream_id = hls_id[1] if len(hls_id) > 1 else ""
+                if stream_id:
+                    url_list.append(prefix + stream_id)
 
         if url_list:
             result |= {"is_live": True, "title": live_title, "play_url_list": url_list}
@@ -4712,12 +4758,13 @@ async def get_weibo_stream_data(
         headers["Cookie"] = cookies
 
     room_id = ""
+    url_path = url.split("?")[0]
     # show/<id> 直链直接拿 room_id；/u/<uid> 主页需先拉微博列表，找 object_type=="live"
     # 的那条取 object_id（无直播时 room_id 留空 → 不取流）。
-    if "show/" in url:
-        room_id = url.split("?")[0].split("show/")[1]
+    if "show/" in url_path:
+        room_id = url_path.split("show/")[1]
     else:
-        parts = url.split("?")[0].rsplit("/u/", maxsplit=1)
+        parts = url_path.rsplit("/u/", maxsplit=1)
         # 畸形 URL（无 /u/ 用户段）：显式报错而非 IndexError
         if len(parts) < 2 or not parts[1].strip():
             # 异常消息里的 URL 先过脱敏（同 TwitCasting 口径）
@@ -5034,8 +5081,14 @@ async def get_liveme_stream_url(
         headers["Cookie"] = cookies
 
     # 分享短链/主播主页不含 index.html，需先抓页面从 og:url 还原；已是直链则直接抠 room_id。
+    # 首请求只对官方域携带 Cookie：第三方落地页可能在 host 校验前收到登录态。
     if "index.html" not in url:
-        html_str = await async_req(url, proxy_addr=proxy_addr, headers=headers, abroad=True)
+        html_str = await async_req(
+            url,
+            proxy_addr=proxy_addr,
+            headers=_headers_without_cookie_for_untrusted_host(url, headers, _LIVEME_ALLOWED_HOST_SUFFIXES),
+            abroad=True,
+        )
         html_str = _get_str_response(html_str)
         match_url = re.search('<meta property="og:url" content="(.*?)">', html_str)
         if match_url:
@@ -5184,8 +5237,9 @@ async def get_huajiao_user_info(
         headers["Cookie"] = cookies
 
     # 花椒 user/ 主页入口：按 uid 查主播 feeds 找在播 live；否则走短链重定向兜底
-    if "user" in url:
-        uid = url.split("?")[0].split("user/")[1]
+    url_path = url.split("?")[0]
+    if "user/" in url_path:
+        uid = url_path.split("user/")[1]
         params = {
             "uid": uid,
             "fmt": "json",
@@ -5294,7 +5348,12 @@ async def get_huajiao_stream_url(
             return result
         room_data = await get_huajiao_user_info(url, cookies, proxy_addr)
     else:
-        url_result = await async_req(url, proxy_addr=proxy_addr, headers=headers, redirect_url=True)
+        url_result = await async_req(
+            url,
+            proxy_addr=proxy_addr,
+            headers=_headers_without_cookie_for_untrusted_host(url, headers, _HUAJIAO_ALLOWED_HOST_SUFFIXES),
+            redirect_url=True,
+        )
         # async_req(redirect_url=True) 成功回 str(response.url)、失败回 ""，空串同样是 str；
         # 只判 isinstance 会让 else 永不执行，网络抖动后 url 被覆盖成空串，最终把「断网」
         # 与「短链真失效」压成同一条静默未开播。必须判空串并按「本轮无响应」重试，不能
@@ -5409,7 +5468,9 @@ async def get_showroom_stream_data(
 
     # ShowRoom 两条入口：profile 直链抠 room_id，否则抓主页找 profile 链接
     if "/room/profile" in url:
-        room_id = url.split("room_id=")[-1]
+        room_id = get_params(url, "room_id") or ""
+        if not room_id:
+            raise ValueError("Failed to find room_id")
     else:
         html_str = await async_req(url, proxy_addr=proxy_addr, headers=headers, abroad=True)
         html_str = _get_str_response(html_str)
@@ -5417,7 +5478,7 @@ async def get_showroom_stream_data(
         if not room_id_match:
             raise ValueError("Failed to find room_id")
         room_id = room_id_match.group(1)
-    info_api = f"https://www.showroom-live.com/api/live/live_info?room_id={room_id}"
+    info_api = f"https://www.showroom-live.com/api/live/live_info?room_id={urllib.parse.quote(room_id, safe='')}"
     json_str = await async_req(info_api, proxy_addr=proxy_addr, headers=headers, abroad=True)
     json_str = _get_str_response(json_str)
     json_data = _loads_dict(json_str)
@@ -5432,9 +5493,17 @@ async def get_showroom_stream_data(
     # ShowRoom 用 live_status==2 表示开播（1 为离线/准备中），与多数平台的 1 不一致。
     if live_status == 2:
         result["is_live"] = True
-        web_api = f"https://www.showroom-live.com/api/live/streaming_url?room_id={room_id}&abr_available=1"
+        web_api = (
+            "https://www.showroom-live.com/api/live/streaming_url"
+            f"?room_id={urllib.parse.quote(room_id, safe='')}&abr_available=1"
+        )
         json_str = await async_req(web_api, proxy_addr=proxy_addr, headers=headers, abroad=True)
         json_str = _get_str_response(json_str)
+        if not json_str:
+            # 空响应（网络失败/风控）不得保留 is_live=True：按无源归因并收回开播标记
+            _warn_api_abnormal("", "ShowRoom streaming_url", "streaming_url_list", {})
+            result["is_live"] = False
+            return result
         if json_str:
             json_data = _loads_dict(json_str)
             streaming_url_list = _dig_list(json_data, "streaming_url_list")
@@ -5604,6 +5673,26 @@ async def get_acfun_stream_data(
     return result
 
 
+async def _fetch_live_domains_from_page(
+    page_url: str, proxy_addr: OptionalStr, headers: dict[str, str], warn_label: str
+) -> tuple[str, str]:
+    # 畅聊/音播共享的房间页 var config 域名提取（L-03：两处 ~40 行逐字重复合一）。
+    # 命中片段可能是 JS 对象字面量或被截断，裸解析抛错会把已确认开播的取流作废；
+    # 故解析失败走空串 + 归因，由调用方按无源处理。
+    html_str = await async_req(page_url, proxy_addr=proxy_addr, headers=headers)
+    html_str = _get_str_response(html_str)
+    config_json_match = re.findall("var config = (.*?)config.webskins", html_str, re.DOTALL)
+    if not config_json_match:
+        raise ValueError("Failed to find config data")
+    config_json_str = config_json_match[0].rsplit(";", maxsplit=1)[0].strip()
+    config_json_data = _loads_dict(config_json_str)
+    stream_flv_domain = _dig_str(config_json_data, "domainpullstream_flv")
+    stream_hls_domain = _dig_str(config_json_data, "domainpullstream_hls")
+    if not stream_flv_domain or not stream_hls_domain:
+        _warn_api_abnormal(config_json_str, warn_label, "domainpullstream_flv / _hls", config_json_data)
+    return stream_flv_domain, stream_hls_domain
+
+
 @trace_error_decorator
 async def get_changliao_stream_url(
     url: str, proxy_addr: OptionalStr = None, cookies: OptionalStr = None
@@ -5638,29 +5727,9 @@ async def get_changliao_stream_url(
     anchor_name = _dig_str(room_info, "nickname")
     live_status = _dig(room_info, "live_stat")
 
-    async def get_live_domain(page_url: str) -> tuple[str, str]:
-        # 拉流域名不能写死：CDN 域名随部署变化，须从当前房间页 var config 抠
-        # domainpullstream_flv / _hls，再用 liveID 拼最终地址。
-        html_str = await async_req(page_url, proxy_addr=proxy_addr, headers=headers)
-        html_str = _get_str_response(html_str)
-        config_json_match = re.findall("var config = (.*?)config.webskins", html_str, re.DOTALL)
-        if not config_json_match:
-            raise ValueError("Failed to find config data")
-        config_json_str = config_json_match[0].rsplit(";", maxsplit=1)[0].strip()
-        # 命中片段可能是 JS 对象字面量或被截断，裸解析抛错会把已确认开播的取流作废；
-        # 改回空串 + 归因，由调用方按无源处理。
-        config_json_data = _loads_dict(config_json_str)
-        stream_flv_domain = _dig_str(config_json_data, "domainpullstream_flv")
-        stream_hls_domain = _dig_str(config_json_data, "domainpullstream_hls")
-        if not stream_flv_domain or not stream_hls_domain:
-            _warn_api_abnormal(
-                config_json_str, "畅聊 房间页 var config", "domainpullstream_flv / _hls", config_json_data
-            )
-        return stream_flv_domain, stream_hls_domain
-
     result: dict[str, object] = {"anchor_name": anchor_name, "is_live": False}
     if live_status == 1:
-        flv_domain, hls_domain = await get_live_domain(url)
+        flv_domain, hls_domain = await _fetch_live_domains_from_page(url, proxy_addr, headers, "畅聊 房间页 var config")
         if not flv_domain or not hls_domain:
             return result
         # liveID 在真实响应里是数字，不能用 _dig_str（会把 int 变成空串、拼出只有域名的
@@ -5726,7 +5795,7 @@ async def get_yingke_stream_url(
             # 已判开播但地址列表为空/字段改名：按无源返回并归因
             _warn_api_abnormal(json_str, "映客 live_share_pc", "data.live_addr[0].hls_stream_addr", json_data)
             return result
-        result |= {"is_live": True, "m3u8_url": m3u8_url, "flv_url": flv_url, "record_url": m3u8_url}
+        result |= {"is_live": True, "m3u8_url": m3u8_url, "flv_url": flv_url, "record_url": m3u8_url or flv_url}
     return result
 
 
@@ -5763,26 +5832,9 @@ async def get_yinbo_stream_url(
     anchor_name = _dig_str(room_data, "nickname")
     live_status = _dig(room_data, "live_stat")
 
-    async def get_live_domain(page_url: str) -> tuple[str, str]:
-        # 拉流域名不能写死：从当前房间页 var config 抠出 flv/hls 域名再拼 liveID。
-        html_str = await async_req(page_url, proxy_addr=proxy_addr, headers=headers)
-        html_str = _get_str_response(html_str)
-        config_json_match = re.findall("var config = (.*?)config.webskins", html_str, re.DOTALL)
-        if not config_json_match:
-            raise ValueError("Failed to find config data")
-        config_json_str = config_json_match[0].rsplit(";", maxsplit=1)[0].strip()
-        config_json_data = _loads_dict(config_json_str)
-        stream_flv_domain = _dig_str(config_json_data, "domainpullstream_flv")
-        stream_hls_domain = _dig_str(config_json_data, "domainpullstream_hls")
-        if not stream_flv_domain or not stream_hls_domain:
-            _warn_api_abnormal(
-                config_json_str, "音播 房间页 var config", "domainpullstream_flv / _hls", config_json_data
-            )
-        return stream_flv_domain, stream_hls_domain
-
     result: dict[str, object] = {"anchor_name": anchor_name, "is_live": False}
     if live_status == 1:
-        flv_domain, hls_domain = await get_live_domain(url)
+        flv_domain, hls_domain = await _fetch_live_domains_from_page(url, proxy_addr, headers, "音播 房间页 var config")
         if not flv_domain or not hls_domain:
             return result
         # 与畅聊同形问题：liveID 是数字，用 _dig 保留类型并显式判空。
@@ -5843,11 +5895,12 @@ async def get_zhihu_stream_url(
         headers["Cookie"] = cookies
 
     # 知乎主播主页不直接是直播间：先查 profile 拿 theater_url 再跳转；无在映剧场即未开播。
-    if "people/" in url:
+    url_path = url.split("?")[0]
+    if "people/" in url_path:
         # 取 user_id 必须先剥 query 与子路径：分享链普遍带 ?ivt=...，另有 /people/<id>/
         # activities 形态；直接 split("people/")[1] 会拼出 query 落在 path 之前的坏接口，
         # 而错误归因会指向「缺 living_theater」，把排障方向带偏。
-        user_id = url.split("?")[0].split("people/")[1].split("/")[0]
+        user_id = url_path.split("people/")[1].split("/")[0]
         if not user_id:
             # 取不到 id 时显式抛错，不能拿空串去拼 /people//profile。
             raise ValueError("Failed to find zhihu user id")
@@ -5934,7 +5987,7 @@ async def get_chzzk_stream_data(
         headers["Cookie"] = cookies
 
     room_id = url.split("?")[0].rsplit("/", maxsplit=1)[-1]
-    play_api = f"https://api.chzzk.naver.com/service/v3/channels/{room_id}/live-detail"
+    play_api = f"https://api.chzzk.naver.com/service/v3/channels/{urllib.parse.quote(room_id, safe='')}/live-detail"
     json_str = await async_req(play_api, proxy_addr=proxy_addr, headers=headers, abroad=True)
     json_str = _get_str_response(json_str)
     # 不存在频道回不含 content 的信封（或 HTML），裸索引抛错会被变成「未开播」，与
@@ -6007,10 +6060,10 @@ async def get_haixiu_stream_url(
     # accessToken 是两段写死的「双重 URL 编码」凭据（嗨秀/嗨嗨各一个，按域名选择），组装
     # params 时 unquote 两次还原；它是接口鉴权关键，改动会导致 401。lehaitv 走另一域名与
     # origin。先取外部覆盖（env / config.ini），未配置才回退内置值。
-    _is_haixiu = "haixiutv" in url
-    access_token = _read_haixiu_token_override(_is_haixiu)
+    is_haixiu = "haixiutv" in url
+    access_token = _read_haixiu_token_override(is_haixiu)
     if not access_token:
-        if _is_haixiu:
+        if is_haixiu:
             access_token = "pLXSC%252FXJ0asc1I21tVL5FYZhNJn2Zg6d7m94umCnpgL%252BuVm31GQvyw%253D%253D"
         else:
             access_token = "s7FUbTJ%252BjILrR7kicJUg8qr025ZVjd07DAnUQd8c7g%252Fo4OH9pdSX6w%253D%253D"
@@ -6027,12 +6080,19 @@ async def get_haixiu_stream_url(
     params["_ajaxData1"] = ajax_data
     params["_"] = int(time.time() * 1000)
 
-    if "haixiutv" in url:
-        api = f"https://service.haixiutv.com/v2/room/{room_id}/media/advanceInfoRoom?{urllib.parse.urlencode(params)}"
+    _quoted_room_id = urllib.parse.quote(room_id, safe="")
+    if is_haixiu:
+        api = (
+            f"https://service.haixiutv.com/v2/room/{_quoted_room_id}/media/advanceInfoRoom?"
+            f"{urllib.parse.urlencode(params)}"
+        )
     else:
         headers["origin"] = "https://www.lehaitv.com"
         headers["referer"] = "https://www.lehaitv.com"
-        api = f"https://service.lehaitv.com/v2/room/{room_id}/media/advanceInfoRoom?{urllib.parse.urlencode(params)}"
+        api = (
+            f"https://service.lehaitv.com/v2/room/{_quoted_room_id}/media/advanceInfoRoom?"
+            f"{urllib.parse.urlencode(params)}"
+        )
 
     json_str = await async_req(api, proxy_addr=proxy_addr, headers=headers, abroad=True)
     json_str = _get_str_response(json_str)
@@ -6077,7 +6137,10 @@ async def get_vvxqiu_stream_url(
     if not room_id:
         result: dict[str, object] = {"anchor_name": "", "is_live": False}
         return result
-    api_1 = f"https://h5p.vvxqiu.com/activity-center/fanclub/activity/captain/banner?roomId={room_id}&product=vvstar"
+    api_1 = (
+        "https://h5p.vvxqiu.com/activity-center/fanclub/activity/captain/banner"
+        f"?roomId={urllib.parse.quote(room_id, safe='')}&product=vvstar"
+    )
     json_str = await async_req(api_1, proxy_addr=proxy_addr, headers=headers)
     json_str = _get_str_response(json_str)
     # banner 接口对游客可能不含 data（而非「无昵称」）；裸索引 KeyError 会让整轮取流作废
@@ -6109,7 +6172,9 @@ async def get_vvxqiu_stream_url(
     result = {"anchor_name": anchor_name, "is_live": False}
     # 地址是固定 CDN 模板：1400442770 写死前缀 + room_id + room_id[2:] 后缀（取除前两位外的部分），
     # 整条地址由平台约定拼接，缺失/错拼任何一段都只会拿到 "Not Found"。
-    m3u8_url = f"https://liveplay-pro.wasaixiu.com/live/1400442770_{room_id}_{room_id[2:]}_single.m3u8"
+    _quoted_room_id = urllib.parse.quote(room_id, safe="")
+    _quoted_room_tail = urllib.parse.quote(room_id[2:], safe="")
+    m3u8_url = f"https://liveplay-pro.wasaixiu.com/live/1400442770_{_quoted_room_id}_{_quoted_room_tail}_single.m3u8"
     resp = await async_req(m3u8_url, proxy_addr=proxy_addr, headers=headers)
     resp = _get_str_response(resp)
     # 空响应也判未直播：需同时判非空且不含 "Not Found"。
@@ -6203,7 +6268,7 @@ async def get_langlive_stream_url(
             # 已判开播却两路皆空（改版/风控降级）：按无源返回并留线索
             _warn_api_abnormal(json_str, "浪Live room/liveinfo", "data.live_info.liveurl", json_data)
             return result
-        result |= {"is_live": True, "m3u8_url": m3u8_url, "flv_url": flv_url, "record_url": m3u8_url}
+        result |= {"is_live": True, "m3u8_url": m3u8_url, "flv_url": flv_url, "record_url": m3u8_url or flv_url}
     return result
 
 
@@ -6336,7 +6401,13 @@ async def get_shopee_stream_url(
     # 并置 landing_untrusted 让后续请求一律剥离 Cookie。
     landing_untrusted = False
     if "live.shopee" not in url and "uid" not in url:
-        url_result = await async_req(url, proxy_addr=proxy_addr, headers=headers, redirect_url=True, abroad=True)
+        url_result = await async_req(
+            url,
+            proxy_addr=proxy_addr,
+            headers=_headers_without_cookie_for_untrusted_host(url, headers, _SHOPEE_ALLOWED_HOST_SUFFIXES),
+            redirect_url=True,
+            abroad=True,
+        )
         # 重定向失败（空响应）时保留原 URL 继续解析，避免后续 split 越界
         if isinstance(url_result, str) and url_result:
             _landing = url_result
@@ -6599,7 +6670,7 @@ async def get_taobao_stream_url(
         "type": "jsonp",
         "dataType": "jsonp",
         "callback": "mtopjsonp1",
-        "data": '{"liveId":"' + live_id + '","creatorId":null}',
+        "data": json.dumps({"liveId": live_id, "creatorId": None}, separators=(",", ":")),
     }
 
     # 淘宝 mtop 接口需要 _m_h5_tk 签名：首次请求不带该 cookie 时，响应会下发新的 _m_h5_tk/_m_h5_tk_enc，
@@ -6727,7 +6798,12 @@ async def get_taobao_stream_url(
                     # 淘宝 streamStatus=="1" 为开播
                     if live_status == "1":
                         live_title = live_status_data.get("title")
-                        play_url_list = cast(list[dict[str, object]], live_status_data.get("liveUrlList", []))
+                        raw_play_url_list = live_status_data.get("liveUrlList")
+                        play_url_list = (
+                            [item for item in raw_play_url_list if isinstance(item, dict)]
+                            if isinstance(raw_play_url_list, list)
+                            else []
+                        )
                         play_url_list = sorted(play_url_list, key=get_sort_key, reverse=True)
                         result |= {
                             "is_live": True,
@@ -6766,7 +6842,12 @@ async def get_jd_stream_url(url: str, proxy_addr: OptionalStr = None, cookies: O
     if cookies:
         headers["Cookie"] = cookies
 
-    redirect_url_result = await async_req(url, proxy_addr=proxy_addr, headers=headers, redirect_url=True)
+    redirect_url_result = await async_req(
+        url,
+        proxy_addr=proxy_addr,
+        headers=_headers_without_cookie_for_untrusted_host(url, headers, _JD_ALLOWED_HOST_SUFFIXES),
+        redirect_url=True,
+    )
     # async_req(redirect_url=True) 失败时回空串，空串同样是 str；只判 isinstance 会让
     # else 永不执行，原 URL 被空串覆盖，后续两处正则必然失配、静默按未开播返回。
     if isinstance(redirect_url_result, str) and redirect_url_result:
@@ -6790,7 +6871,7 @@ async def get_jd_stream_url(url: str, proxy_addr: OptionalStr = None, cookies: O
         data = {
             "functionId": "talent_head_findTalentMsg",
             "appid": "dr_detail",
-            "body": '{"authorId":"' + author_id + '","monitorSource":"1","userId":""}',
+            "body": json.dumps({"authorId": author_id, "monitorSource": "1", "userId": ""}, separators=(",", ":")),
         }
         info_api = "https://api.m.jd.com/talent_head_findTalentMsg"
         json_str = await async_req(info_api, data=data, proxy_addr=proxy_addr, headers=headers)
@@ -6811,7 +6892,11 @@ async def get_jd_stream_url(url: str, proxy_addr: OptionalStr = None, cookies: O
             # livingRoomJump 在、params.id 不在：字段改名
             _warn_api_abnormal(json_str, "京东 talent_head_findTalentMsg", "result.livingRoomJump.params.id", json_data)
             return result
-    params = {"body": '{"liveId": "' + live_id_str + '"}', "functionId": "getImmediatePlayToM", "appid": "h5-live"}
+    params = {
+        "body": json.dumps({"liveId": live_id_str}, separators=(",", ":")),
+        "functionId": "getImmediatePlayToM",
+        "appid": "h5-live",
+    }
 
     api = f"https://api.m.jd.com/client.action?{urllib.parse.urlencode(params)}"
     # backup_api: https://api.m.jd.com/api
@@ -6829,8 +6914,18 @@ async def get_jd_stream_url(url: str, proxy_addr: OptionalStr = None, cookies: O
             data = {
                 "functionId": "jdTalentContentList",
                 "appid": "dr_detail",
-                "body": '{"authorId":"' + author_id + '","type":1,"userId":"","page":1,"offset":"-1",'
-                '"monitorSource":"1","pageSize":1}',
+                "body": json.dumps(
+                    {
+                        "authorId": author_id,
+                        "type": 1,
+                        "userId": "",
+                        "page": 1,
+                        "offset": "-1",
+                        "monitorSource": "1",
+                        "pageSize": 1,
+                    },
+                    separators=(",", ":"),
+                ),
             }
             json_str2 = await async_req(
                 "https://api.m.jd.com/jdTalentContentList", data=data, proxy_addr=proxy_addr, headers=headers
@@ -6852,7 +6947,7 @@ async def get_jd_stream_url(url: str, proxy_addr: OptionalStr = None, cookies: O
             # status 已报开播却两路皆空：风控降级/字段改名，按无源返回并归因
             _warn_api_abnormal(json_str, "京东 getImmediatePlayToM", "data.videoUrl / data.h5VideoUrl", json_data)
             return result
-        result |= {"is_live": True, "m3u8_url": m3u8_url, "flv_url": flv_url, "record_url": m3u8_url}
+        result |= {"is_live": True, "m3u8_url": m3u8_url, "flv_url": flv_url, "record_url": m3u8_url or flv_url}
     return result
 
 
@@ -7056,8 +7151,8 @@ async def get_lianjie_stream_url(
         if "?" not in https_url:
             _warn_api_abnormal(json_str, "连接直播 getRoomInfo", "data.videoUrl", json_data)
             return result
-        flv_url = https_url.replace("?", ".flv?")
-        m3u8_url = https_url.replace("?", ".m3u8?")
+        flv_url = https_url.replace("?", ".flv?", 1)
+        m3u8_url = https_url.replace("?", ".m3u8?", 1)
         result |= {"is_live": True, "title": title, "m3u8_url": m3u8_url, "flv_url": flv_url, "record_url": flv_url}
     return result
 
@@ -7108,7 +7203,7 @@ async def get_laixiu_stream_url(
     if cookies:
         headers["cookie"] = cookies
 
-    pattern = r"(?:roomId|anchorId)=(.*?)(?=&|$)"
+    pattern = r"(?:roomId|anchorId)=(.*?)(?=&|#|$)"
     match = re.search(pattern, url)
     room_id = match.group(1) if match else ""
     play_api = f"https://api.imkktv.com/liveroom/getShareLiveVideo?roomId={room_id}"

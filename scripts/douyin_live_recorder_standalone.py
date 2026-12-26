@@ -116,8 +116,8 @@ _print_lock = threading.Lock()
 # 可选文件日志路径：Recorder 初始化时按配置赋值；空串表示关闭
 _LOG_FILE_PATH = ""
 
-# 日志轮转阈值。standalone.log 与 ffmpeg.log 均为无上限 append
-# （该只解决了凭据明文问题，磁盘占满这一半未闭合），长跑数周可写满磁盘。
+# 日志轮转阈值。standalone.log 与 ffmpeg.log 均在写入前按单代轮转（见 _rotate_log_if_needed），
+# 避免长跑数周写满磁盘。
 _LOG_ROTATE_BYTES = 10 * 1024 * 1024
 
 
@@ -374,9 +374,27 @@ def strip_query(url: str) -> str:
 
 # 内部用途主机名(离线即可定罪)：云元数据端点与本机/内网集群常用名
 _INTERNAL_HOST_EXACT = frozenset(
-    {"localhost", "metadata", "metadata.google.internal", "metadata.goog", "metadata.tencentyun.com"}
+    {
+        "localhost",
+        "metadata",
+        "metadata.google.internal",
+        "metadata.goog",
+        "metadata.tencentyun.com",
+        "ip6-localhost",
+        "ip6-loopback",
+    }
 )
-_INTERNAL_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".localdomain")
+_INTERNAL_HOST_SUFFIXES = (
+    ".localhost",
+    ".local",
+    ".internal",
+    ".localdomain",
+    ".home.arpa",
+    ".invalid",
+    ".test",
+    ".onion",
+    ".i2p",
+)
 # CGNAT 100.64.0.0/10 在 3.14 的 ipaddress 里已不算私网(与主线同口径)，显式列出
 _CGNAT_V4_NETWORK = ipaddress.ip_network("100.64.0.0/10")
 
@@ -475,15 +493,14 @@ def _untrusted_stream_target_reason(url: str) -> str | None:
         return "URL 解析失败"
     if parts.scheme.lower() not in ("http", "https"):
         return f"协议不在白名单({parts.scheme or '空'})"
-    host = parts.hostname or ""
+    host = (parts.hostname or "").strip().rstrip(".").lower()
     if not host:
         return "缺少主机名"
     literal = _parse_ip_literal(host)
     if literal is not None:
         return _internal_ip_reason(literal)
-    lowered = host.lower()
-    if lowered in _INTERNAL_HOST_EXACT or any(lowered.endswith(suffix) for suffix in _INTERNAL_HOST_SUFFIXES):
-        return f"内部用途主机名({lowered})"
+    if host in _INTERNAL_HOST_EXACT or any(host.endswith(suffix) for suffix in _INTERNAL_HOST_SUFFIXES):
+        return f"内部用途主机名({host})"
     return None
 
 
@@ -1329,6 +1346,8 @@ _PROBE_JITTER = 0.4
 _GET_RECHECK_INTERVAL = 0.8
 _GET_RECHECK_JITTER = 0.7
 _PROBE_TIMEOUT = 8.0
+# 同 host 探针排队等待的硬上限（秒），与主线 src/stream_select.py 同值
+_PROBE_MAX_HOST_WAIT = 5.0
 # 流媒体 content-type 判定关键字(m3u8/flv 共用)
 _STREAM_MEDIA_TYPES = ("video", "octet-stream", "flash", "mpegurl")
 
@@ -1349,7 +1368,7 @@ def _throttle_probe(url: str) -> None:
         gap = _PROBE_MIN_HOST_INTERVAL + _SYS_RANDOM.uniform(0, _PROBE_JITTER)
         last = _probe_last_seen.get(host, 0.0)
         if now - last < gap:
-            wait = gap - (now - last)
+            wait = min(gap - (now - last), _PROBE_MAX_HOST_WAIT)
         _probe_last_seen[host] = now + wait
     if wait > 0:
         time.sleep(wait)
@@ -1513,7 +1532,12 @@ def _probe_hls_segment_lite(url: str, headers: dict[str, str], proxy: str | None
             warn(f"流地址形态不合规，已丢弃（不交给 ffmpeg -i）: {strip_query(variant)}")
             return False
         try:
-            sub = http_request(variant, headers=_headers_for_derived_hop_lite(url, variant, headers), proxy=proxy)
+            sub = http_request(
+                variant,
+                headers=_headers_for_derived_hop_lite(url, variant, headers),
+                timeout=_PROBE_TIMEOUT,
+                proxy=proxy,
+            )
         except Exception:
             return True  # 子列表取不到——保守，不下分片结论
         if sub.status != 200:
@@ -1524,9 +1548,7 @@ def _probe_hls_segment_lite(url: str, headers: dict[str, str], proxy: str | None
     if not media_lines:
         return True  # 空列表（直播刚结束/未推流）——无分片可探，维持列表可达
     seg_line = media_lines[-1]
-    is_media = seg_line.endswith((".ts", ".mp4", ".m4s")) or any(
-        ext + "?" in seg_line for ext in (".ts", ".mp4", ".m4s")
-    )
+    is_media = urllib.parse.urlsplit(seg_line).path.lower().endswith((".ts", ".mp4", ".m4s"))
     if not is_media:
         return True  # 非标准分片行（加密/自定义格式）——保守放行
     seg_url = urllib.parse.urljoin(media_url, seg_line)
@@ -1926,15 +1948,10 @@ def _stage_budget(deadline: float, stages_left: int) -> float:
 
 
 def terminate_all_ffmpeg() -> int:
-    # 原实现只 proc.terminate() 就返回——SIGTERM 后 ffmpeg 仍需
-    # 时间 flush 缓冲并写 mp4 的 moov box，调用方（Ctrl+C / 停止流程）紧接着退出或
-    # 删除句柄，会把输出文件截断成「不可播放」（moov 缺失，播放器报 invalid data）。
-    # 改为 terminate → 宽限 wait(3s) → 仍存活才 kill 的两级终止。
-    # （回灌主线三级终止链）：在最前增加「写 q 到 stdin + 关闭」一级——
-    # Windows 下 terminate() 即 TerminateProcess 硬杀，上方 3 秒宽限对它毫无作用，
-    # 只有 ffmpeg 自己读到 q/SIGINT 才会走收尾流程补写 moov。主线实现见
-    # src/ffmpeg_proc.py::_terminate_ffmpeg_process（写 q / SIGINT → terminate → kill）。
-    # run_ffmpeg 的 Popen 须配 stdin=PIPE 才有管道可写（同批修改）。
+    # 三级终止链：先写 q 到 stdin 并关闭（Windows 下 terminate() 即 TerminateProcess 硬杀，
+    # 只有 ffmpeg 自己读到 q/SIGINT 才能 flush 缓冲并补写 mp4 的 moov），再 terminate，最后 kill。
+    # 三段共享 _TERMINATE_BUDGET_SECONDS（10s）预算，每段至少等 _MIN_STAGE_WAIT_SECONDS，避免
+    # 未等收尾就截断产物（moov 缺失不可播放）。run_ffmpeg 的 Popen 须配 stdin=PIPE 才有管道可写。
     with _ACTIVE_FFMPEG_LOCK:
         procs = list(_ACTIVE_FFMPEG)
     killed = 0
@@ -1944,19 +1961,26 @@ def terminate_all_ffmpeg() -> int:
                 continue  # 已自然退出，无需终止
             try:
                 if proc.stdin:
-                    try:
-                        proc.stdin.write(b"q")
-                        proc.stdin.flush()
-                    except Exception:
-                        # 吞没即正确（与主线同判据）：ffmpeg 已卡死且不读 stdin 时，管道缓冲
-                        # 满会让 write/flush 永久阻塞，唯一出路是下面的 terminate → kill 兜底
-                        pass
-                    finally:
-                        # 部分构建要读到 EOF 才处理 'q'，写完（无论成败）必须关闭
+                    # M-21：管道满时 write/flush 会无限阻塞并挡在 terminate 之前；放到带预算的
+                    # 守护线程里执行，超时后照常进入下方 terminate → kill 兜底。
+                    def _send_quit(stream: Any = proc.stdin) -> None:
                         try:
-                            proc.stdin.close()
+                            stream.write(b"q")
+                            stream.flush()
                         except Exception:
+                            # 吞没即正确（与主线同判据）：ffmpeg 已卡死且不读 stdin 时，
+                            # 管道缓冲满会让 write/flush 阻塞，唯一出路是 terminate → kill 兜底
                             pass
+                        finally:
+                            # 部分构建要读到 EOF 才处理 'q'，写完（无论成败）必须关闭
+                            try:
+                                stream.close()
+                            except Exception:
+                                pass
+
+                    writer = threading.Thread(target=_send_quit, name="ffmpeg-send-quit", daemon=True)
+                    writer.start()
+                    writer.join(_MIN_STAGE_WAIT_SECONDS)
             except Exception:
                 pass
             # 2026-10-21 ：写完 q 必须先给优雅退出留一段**有界等待**，再进入 terminate/kill。
@@ -2069,6 +2093,8 @@ def run_ffmpeg(
     with _ACTIVE_FFMPEG_LOCK:
         _ACTIVE_FFMPEG.add(proc)
     try:
+        # 孪生差异登记：此处是录制主等待路径（ffmpeg 正常录制时长无上限），刻意不给 timeout；
+        # 停止/退出由 terminate_all_ffmpeg 的三级终止链负责，与清理等待路径的带超时形态不同。
         return proc.wait(), ""
     finally:
         with _ACTIVE_FFMPEG_LOCK:
@@ -2738,7 +2764,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--duration", type=float, default=-1, help="单次录制时长(秒)，-1 表示跟随配置")
     parser.add_argument("--dry-run", action="store_true", help="只解析与校验，不实际录制")
     parser.add_argument("--once", action="store_true", help="只跑一轮即退出(适合验证)")
-    parser.add_argument("--loop", action="store_true", help="持续监控(默认行为，显式声明用)")
     parser.add_argument("--selftest", action="store_true", help="离线自检，验证核心逻辑")
     parser.add_argument("--help-steps", action="store_true", help="打印环境准备与运行步骤")
     args = parser.parse_args(argv)

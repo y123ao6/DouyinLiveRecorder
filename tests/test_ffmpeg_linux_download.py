@@ -122,6 +122,12 @@ def _digest_resp(digest: str | None) -> Any:
             # 单块交出全部字节（≤ 上限的常规形态；超限形态由 TestApiDocCap 另钉）。
             return iter([json.dumps(payload).encode("utf-8")])
 
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *a: Any) -> None:
+            return None
+
     return _Resp()
 
 
@@ -195,6 +201,12 @@ def _json_resp(status_code: int, payload: Any) -> Any:
         def iter_content(self, chunk_size: int) -> Any:
             # M-12：生产读取改走限长分块，替身同步提供分块形态（单块交出全部字节）。
             return iter([payload_json])
+
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *a: Any) -> None:
+            return None
 
     return _Resp()
 
@@ -387,6 +399,12 @@ class TestUrlParityWithBuildExe:
                         ).encode("utf-8")
                     ]
                 )
+
+            def __enter__(self) -> Any:
+                return self
+
+            def __exit__(self, *a: Any) -> None:
+                return None
 
         monkeypatch.setattr(fld, "requests", _requests_shim(lambda *a, **kw: _Resp()))
         assert fld._fetch_asset_digest(LINUXARM64_URL) == pinned

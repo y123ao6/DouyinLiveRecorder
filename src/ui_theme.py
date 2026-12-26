@@ -44,8 +44,8 @@ def detect_system_appearance() -> str:
             ) as key:
                 value, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
             return "light" if int(value) != 0 else "dark"
-        except OSError:
-            # 键不存在 / 权限不足：按浅色兜底（企业策略锁定的机器上注册表读取可能被拒）
+        except OSError, ValueError, TypeError:
+            # 键不存在 / 权限不足 / 值非整数：按浅色兜底（企业策略锁定的机器上注册表读取可能被拒）
             return "light"
     if sys.platform == "darwin":
         try:
@@ -55,7 +55,7 @@ def detect_system_appearance() -> str:
                 timeout=2,
             )
             return "dark" if result.returncode == 0 else "light"
-        except OSError, subprocess.TimeoutExpired:
+        except OSError, subprocess.SubprocessError, ValueError:
             return "light"
     return "light"
 

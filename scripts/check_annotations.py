@@ -279,12 +279,28 @@ def check_dangling_symbols(root: Path) -> tuple[int, list[str]]:
     return len(trees), problems
 
 
-def strip_js_comments(src: str) -> list[str]:
-    # 剥离 JS/CSS 的行注释与块注释，返回有效代码行序列（用于等价性比对）
+def strip_js_comments(src: str, *, line_comments: bool = True) -> list[str]:
+    # 剥离 JS/CSS 的行注释与块注释，返回有效代码行序列（用于等价性比对）。
+    # M-22：必须感知字符串/模板/正则字面量状态，否则 `https://...` 里的 `//` 会被当注释截断，
+    # 让「改 URL 后同行逻辑」被误判成只改注释（等价性门禁假绿）。CSS 只认块注释（line_comments=False）。
     result: list[str] = []
     buf: list[str] = []
     in_block = False
+    quote: str | None = None
+    in_regex = False
+    in_class = False
+    # 最近一个非空白代码字符：用于判定 `/` 是正则字面量起点还是除号。
+    prev_sig = ""
+    regex_prefix = set("(,=:[!&|?{};+-*%^~<>\n")
     i, n = 0, len(src)
+
+    def _flush_line() -> None:
+        nonlocal buf
+        line = "".join(buf).strip()
+        buf = []
+        if line:
+            result.append(line)
+
     while i < n:
         char = src[i]
         nxt = src[i + 1] if i + 1 < n else ""
@@ -295,26 +311,64 @@ def strip_js_comments(src: str) -> list[str]:
                 continue
             i += 1
             continue
+        if quote is not None:
+            buf.append(char)
+            if char == "\\" and i + 1 < n:
+                buf.append(nxt)
+                i += 2
+                continue
+            if char == quote:
+                quote = None
+                prev_sig = "x"
+            i += 1
+            continue
+        if in_regex:
+            buf.append(char)
+            if char == "\\" and i + 1 < n:
+                buf.append(nxt)
+                i += 2
+                continue
+            if char == "[":
+                in_class = True
+            elif char == "]":
+                in_class = False
+            elif char == "/" and not in_class:
+                in_regex = False
+                while i + 1 < n and src[i + 1].isalpha():
+                    i += 1
+                    buf.append(src[i])
+                prev_sig = "x"
+            i += 1
+            continue
         if char == "/" and nxt == "*":
             in_block = True
             i += 2
             continue
-        if char == "/" and nxt == "/":
+        if line_comments and char == "/" and nxt == "/":
             while i < n and src[i] != "\n":
                 i += 1
             continue
+        if char in ("'", '"', "`"):
+            quote = char
+            buf.append(char)
+            i += 1
+            continue
+        if char == "/" and (prev_sig == "" or prev_sig in regex_prefix):
+            in_regex = True
+            in_class = False
+            buf.append(char)
+            i += 1
+            continue
         if char == "\n":
-            line = "".join(buf).strip()
-            buf = []
-            if line:
-                result.append(line)
+            _flush_line()
+            prev_sig = ""
             i += 1
             continue
         buf.append(char)
+        if not char.isspace():
+            prev_sig = char
         i += 1
-    tail = "".join(buf).strip()
-    if tail:
-        result.append(tail)
+    _flush_line()
     return result
 
 
@@ -331,8 +385,10 @@ def code_signature(path: Path, src: str) -> object:
     # 注释与空行不参与，故该签名相同即代表可执行逻辑一致
     if path.suffix == ".py":
         return ast.dump(ast.parse(src), include_attributes=False)
-    if path.suffix in (".js", ".css"):
+    if path.suffix == ".js":
         return strip_js_comments(src)
+    if path.suffix == ".css":
+        return strip_js_comments(src, line_comments=False)
     if path.suffix == ".html":
         return strip_html_comments(src)
     return src

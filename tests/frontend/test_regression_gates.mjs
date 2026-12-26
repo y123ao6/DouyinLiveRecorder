@@ -710,7 +710,9 @@ test('M-21：弹幕轮询重进视图时在途请求落地不得排出第二条�
 
     // 重进弹幕视图：showView 先 stopDanmakuPolling 再 startDanmakuPolling（新链已排期，旧请求在途）
     clickTab(ctx, 'danmaku');
-    assert.equal(ctx.timers.pending.size, 1, '用例前提失效：新链应恰好排了一个定时器');
+    // 新链排期 1 个轮询定时器 + 在途 /api/danmaku 请求的 API 超时定时器 1 个（M-17：abort 计时器
+    // 覆盖响应体读取期间，直到请求彻底落地才清除）。
+    assert.equal(ctx.timers.pending.size, 2, '用例前提失效：新链刚排期且恰有一个在途请求的超时定时器');
     await dm.releaseNext();
 
     // ① 不得再排期：队列里仍只有新链那一个定时器

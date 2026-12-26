@@ -1368,6 +1368,9 @@ class TestCrossOriginCredentialKeys:
             "x-token",
             "x-auth",
             "signature-header",
+            # CODE_REVIEW_2026-12-26 M-02：连字符复合头归一化后命中 apikey
+            "X-Api-Key",
+            "x_api_key",
         ],
     )
     def test_credential_header_names_are_recognized(self, name: str) -> None:
@@ -1375,7 +1378,7 @@ class TestCrossOriginCredentialKeys:
 
     @pytest.mark.parametrize(
         "name",
-        ["user-agent", "accept", "content-type", "referer", "origin", "x-request-id"],
+        ["user-agent", "accept", "content-type", "referer", "origin", "x-request-id", "X-Api-Version"],
     )
     def test_plain_header_names_are_not_stripped(self, name: str) -> None:
         assert utils_module.is_credential_key(name) is False

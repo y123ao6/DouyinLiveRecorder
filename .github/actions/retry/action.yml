@@ -116,8 +116,12 @@ runs:
               ;;
           esac
           wait_seconds=$(( attempt * RETRY_BACKOFF ))
-          echo "::warning::${RETRY_LABEL} 失败（第 ${attempt}/${RETRY_ATTEMPTS} 次），${wait_seconds}s 后重试"
-          sleep "$wait_seconds"
+          if [ "$attempt" -lt "$RETRY_ATTEMPTS" ]; then
+            echo "::warning::${RETRY_LABEL} 失败（第 ${attempt}/${RETRY_ATTEMPTS} 次），${wait_seconds}s 后重试"
+            sleep "$wait_seconds"
+          else
+            echo "::warning::${RETRY_LABEL} 失败（第 ${attempt}/${RETRY_ATTEMPTS} 次），已达重试上限，不再等待"
+          fi
           attempt=$(( attempt + 1 ))
         done
         # 兜底路径不得改：未命中列表的非 0 仍按旧版重试到上限，并以 1 收尾（既有 16 个调用点靠它）。

@@ -110,14 +110,12 @@ def test_huge_container_sizes_rejected(type_id: int, size: int) -> None:
 
 @pytest.mark.parametrize("type_id", [9, 8])
 def test_negative_container_size_terminates_without_rewinding(type_id: int) -> None:
-    # 现状：容器用的是 `if n > len(data)` 而**没有**下界判定，故负 size 不抛错，
-    # 只是 range(负数) 零次迭代 = 当作空容器跳过。这不再制造死循环（CR-03 的主症状已消除），
-    # 但把「损坏帧」当成「空容器」静默放过，与 C1 的负长度裁决口径不一致 → 已作为遗留点上报。
-    # 本用例因此钉的是真正要紧的性质：立刻返回、且游标不回退（不会重新吃掉同一字段）。
+    # M-15：容器 size 必须同时拒负值（旧实现只判 `n > len(data)`，负 size 被当空容器静默放过）。
     frame = bytes([type_id]) + _int_field(-1) + b"\x00"
     stream = TarsInputStream(frame)
     started = time.monotonic()
-    stream._skip(type_id)
+    with pytest.raises(ValueError, match="bad tars (list|map) size"):
+        stream._skip(type_id)
     assert time.monotonic() - started < 1.0, "负 size 未在 1s 内返回"
     assert 0 <= stream._pos <= len(frame)
 
@@ -150,23 +148,19 @@ def test_every_truncated_prefix_fails_fast_and_never_rewinds() -> None:
     assert time.monotonic() - started < 5.0, "截断帧扫描耗时异常，疑似解析卡死"
 
 
-# 已知残留（不改生产，仅钉死现状：错误类型一旦扩散到这三类之外即变红）
-def test_documented_residual_escape_types() -> None:
-    # _skip 的 STRING1 长度读取（`n = self._data[self._pos]`）与 _take_head 的扩展 tag、
-    # read_int 的 unpack_from 均未先过 _need → 截断帧抛出的是 IndexError / struct.error，
-    # 而不是 CR-03 注释承诺的 ValueError。三者都被平台侧 except Exception 吸收（见 C5），
-    # 不构成挂死或崩溃，但异常类型不统一会让「畸形帧」与「解码器 bug」在日志里难以区分。
-    with pytest.raises(IndexError):
+# M-15：原「已知残留」三类（STRING1 长度、扩展 tag、INT4 截断）经补 _need 后统一为 ValueError；
+# 本锁钉住畸形帧一律 ValueError，不再出现 IndexError / struct.error。
+def test_malformed_frames_raise_value_error_not_escape_types() -> None:
+    with pytest.raises(ValueError):
         TarsInputStream(b"\x16").finish_struct()  # STRING1 头之后没有长度字节
 
-    with pytest.raises(struct.error):
+    with pytest.raises(ValueError):
         TarsInputStream(b"\x22\x00\x00").read_int(2)  # INT4 头之后不足 4 字节
 
-    with pytest.raises(IndexError):
+    with pytest.raises(ValueError):
         TarsInputStream(b"\xf0").finish_struct()  # tag==15 的扩展 tag 字节缺失
 
-    # L-15：STRING4 长度域未过 _need 是登记的第 4 处同族（探针实测 struct.error）；
-    # 补 _need(4) 后与「畸形帧降级为 ValueError」的统一承诺对齐，本锁钉住它不再回退。
+    # L-15：STRING4 长度域未过 _need 的旧形态同样保持 ValueError。
     with pytest.raises(ValueError):
         TarsInputStream(b"\x17\x00")._skip(7)
 

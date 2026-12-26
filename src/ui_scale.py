@@ -56,8 +56,8 @@ def parse_scale(raw: str) -> str:
         return AUTO_SCALE_ID
     try:
         value = int(float(text))
-    except ValueError:
-        # "115%" 这类带百分号的写法在用户手改配置时很常见，静默按「自动」兜底
+    except ValueError, OverflowError:
+        # "115%" 这类带百分号写法与 inf/1e999（int(float) 抛 OverflowError）都静默按「自动」兜底
         return ""
     return str(value) if is_valid_scale(value) else ""
 

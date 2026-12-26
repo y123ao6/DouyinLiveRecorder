@@ -168,19 +168,21 @@ def get_cached(url: str, proxy_addr: OptionalStr = None) -> dict[str, str] | Non
     cookies, expire_ts = entry
     if time.monotonic() >= expire_ts:
         return None
-    return cookies
+    # 返回副本：缓存条目被多个调用方/等待者共享，调用方就地修改不得污染缓存（L-02）。
+    return dict(cookies)
 
 
-def _deliver(
-    waiter_loop: asyncio.AbstractEventLoop, fut: asyncio.Future[dict[str, str]], cookies: dict[str, str]
+def _deliver_value(
+    waiter_loop: asyncio.AbstractEventLoop, fut: asyncio.Future[Any], value: Any, *, copy_dict: bool
 ) -> None:
-    # 把拉取结果交付给等待者（须在拉取方协程内调用）：
-    # - 等待者与拉取方同循环：本函数正运行于该循环线程，直接 set_result 安全；
-    # - 跨循环：future 非线程安全，必须经 call_soon_threadsafe 调度到等待者
-    #   自己的循环线程执行；其循环已关闭时结果无处交付（等待方的超时兜底）。
+    # 通用跨循环交付（L-03：_deliver/_deliver_generic 去重）：
+    # - 等待者与拉取方同循环：直接 set_result 安全；
+    # - 跨循环：future 非线程安全，必须经 call_soon_threadsafe 调度到等待者自己的循环线程；
+    #   其循环已关闭时结果无处交付（等待方的超时兜底）。
     def _set() -> None:
         if not fut.done():
-            fut.set_result(cookies)
+            # 每个等待者拿独立副本，避免一处修改影响其它等待者与缓存（L-02）。
+            fut.set_result(dict(value) if copy_dict and isinstance(value, dict) else value)
 
     if waiter_loop is asyncio.get_running_loop():
         _set()
@@ -190,6 +192,12 @@ def _deliver(
     except RuntimeError:
         # 等待者所在循环已关闭：丢弃结果，其 wait_for 超时兜底
         pass
+
+
+def _deliver(
+    waiter_loop: asyncio.AbstractEventLoop, fut: asyncio.Future[dict[str, str]], cookies: dict[str, str]
+) -> None:
+    _deliver_value(waiter_loop, fut, cookies, copy_dict=True)
 
 
 async def fetch_cookies(
@@ -250,7 +258,9 @@ async def fetch_cookies(
         _wake_waiters(stranded, {})
     if waiter is not None:
         try:
-            return await asyncio.wait_for(waiter, timeout + _INFLIGHT_WAIT_MARGIN)
+            awaited = await asyncio.wait_for(waiter, timeout + _INFLIGHT_WAIT_MARGIN)
+            # 等待者拿副本：单飞结果在等待者之间共享，防一处修改污染其余调用方（L-02）。
+            return dict(awaited) if isinstance(awaited, dict) else awaited
         except TimeoutError:
             # 拉取者所在线程异常退出（循环被硬杀等极端场景）：超时返回空结果，
             # 失败不缓存，下次访问重新走拉取
@@ -348,18 +358,8 @@ _generic_inflight: dict[str, _Inflight] = {}
 
 
 def _deliver_generic(waiter_loop: asyncio.AbstractEventLoop, fut: asyncio.Future[Any], value: Any) -> None:
-    # 与 _deliver 同语义，仅类型放宽为 Any（见 _deliver 的跨循环交付说明）
-    def _set() -> None:
-        if not fut.done():
-            fut.set_result(value)
-
-    if waiter_loop is asyncio.get_running_loop():
-        _set()
-        return
-    try:
-        waiter_loop.call_soon_threadsafe(_set)
-    except RuntimeError:
-        pass
+    # 与 _deliver 共用 _deliver_value，仅类型放宽为 Any（L-03 去重）。
+    _deliver_value(waiter_loop, fut, value, copy_dict=True)
 
 
 async def singleflight(
@@ -387,7 +387,7 @@ async def singleflight(
     with _cache_lock:
         entry = _generic_cache.get(key)
         if entry is not None and now < entry[1]:
-            return entry[0]
+            return dict(entry[0]) if isinstance(entry[0], dict) else entry[0]
 
     loop = asyncio.get_running_loop()
     waiter: asyncio.Future[Any] | None = None
@@ -396,7 +396,7 @@ async def singleflight(
     with _cache_lock:
         entry = _generic_cache.get(key)
         if entry is not None and time.monotonic() < entry[1]:
-            return entry[0]
+            return dict(entry[0]) if isinstance(entry[0], dict) else entry[0]
         rec = _generic_inflight.get(key)
         if rec is not None and _is_orphan(rec):
             # L-06：同 fetch_cookies——拉取者所在的循环已关闭 ⇒ 这条登记永远无人交付，
@@ -415,7 +415,9 @@ async def singleflight(
 
     if waiter is not None:
         try:
-            return await asyncio.wait_for(waiter, timeout + _INFLIGHT_WAIT_MARGIN)
+            awaited = await asyncio.wait_for(waiter, timeout + _INFLIGHT_WAIT_MARGIN)
+            # 等待者拿副本：单飞结果在等待者之间共享，防一处修改污染其余调用方（L-02）。
+            return dict(awaited) if isinstance(awaited, dict) else awaited
         except TimeoutError:
             logger.warning(
                 i18n.tr(
@@ -461,12 +463,13 @@ async def singleflight(
             # 不回填缓存——与 fetch_cookies 的 MI-12 口径一致（那里同样静默丢弃，等待者仍拿
             # 到本次值，但下一轮会重新拉取，从而让「被拒凭据」不被固化 30 分钟）。
             if _gen_before == _cache_generation:
-                # L-07：ttl 在写入时折成绝对失效时刻（与 cookie 侧同口径）
-                _generic_cache[key] = (value, time.monotonic() + ttl)
+                # L-07：ttl 在写入时折成绝对失效时刻（与 cookie 侧同口径）；dict 写回同样复制，
+                # 避免拉取者后续修改污染缓存（L-02）。
+                _generic_cache[key] = (dict(value) if isinstance(value, dict) else value, time.monotonic() + ttl)
     pending = _release_inflight(_generic_inflight, key, mine)
     for waiter_loop, waiter_fut in pending:
-        _deliver_generic(waiter_loop, waiter_fut, value)
-    return value
+        _deliver_generic(waiter_loop, waiter_fut, dict(value) if isinstance(value, dict) else value)
+    return dict(value) if isinstance(value, dict) else value
 
 
 def invalidate_generic(key: str | None = None) -> None:

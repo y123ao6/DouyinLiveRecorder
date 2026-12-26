@@ -21,6 +21,7 @@ JS_SCRIPT_PATH = current_dir / "javascript"  # JavaScript 脚本目录（用于�
 # execute_dir 需指向项目根目录（主脚本所在目录），Node.js 装在根目录下的 node/。
 # 冻结后资源统一在 _internal/，故统一取 src.logger.script_path（= _app_root() 的结果），
 # 复用 logger 已导出的公开符号，避免跨模块引用私有符号 _app_root。
+from .config_bool import parse_config_bool
 from .logger import script_path
 
 execute_dir = script_path
@@ -33,7 +34,7 @@ if node_execute_dir.is_dir() and node_dir_str not in current_env_path.split(os.p
 
 # 导入期运行时检查开关：测试/CI/静态工具导入 src 包时不应触发 node 子进程检查与自动安装
 # 副作用（受限环境下子进程管道偶发失败还会导致导入崩溃）；生产运行不设置该变量，行为不变。
-if os.environ.get("DOUYIN_SKIP_RUNTIME_CHECK", "").strip().lower() not in ("1", "true", "yes"):
+if not parse_config_bool(os.environ.get("DOUYIN_SKIP_RUNTIME_CHECK"), False):
     # 初始化检查 Node.js 环境（仅为副作用：缺失则自动安装，返回值此处无需处理）
     _ = check_node()
 

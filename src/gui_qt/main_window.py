@@ -161,6 +161,7 @@ class MainWindow(QMainWindow):
         self._advanced_dialog: AdvancedSettingsDialog | None = None
         self._status_cache: tuple[str, str] | None = None
         self._status_cache_mtime = 0.0
+        self._status_cache_lang = ""
         self._url_disk_snapshot: str | None = None
         self._url_last_mtime = 0.0
         # M-12：冲突框是模态的，模态事件循环期间状态链定时器照旧触发，
@@ -763,8 +764,9 @@ class MainWindow(QMainWindow):
             )
             return
         try:
+            # 上限+1 字节封顶读取：超限由 validate_icon_bytes 判 too_large，不先整份读入内存（M-16）。
             with open(path, "rb") as f:
-                raw = f.read()
+                raw = f.read(MAX_ICON_BYTES + 1)
         except Exception:
             raw = b""
         check = validate_icon_bytes(raw)
@@ -1051,7 +1053,12 @@ class MainWindow(QMainWindow):
             return default_interval, output_format
         try:
             file_mtime = os.path.getmtime(self.main_config_file)
-            if self._status_cache is not None and file_mtime == self._status_cache_mtime:
+            current_lang = i18n.get_language()
+            if (
+                self._status_cache is not None
+                and file_mtime == self._status_cache_mtime
+                and current_lang == self._status_cache_lang
+            ):
                 return self._status_cache
             config = tolerant_config_parser(preserve_case=True)
             config.read(self.main_config_file, encoding="utf-8-sig")
@@ -1071,6 +1078,7 @@ class MainWindow(QMainWindow):
                     output_format = f"ts → {save_fmt}"
             self._status_cache = (interval, output_format)
             self._status_cache_mtime = file_mtime
+            self._status_cache_lang = current_lang
         except Exception as e:
             logger.warning(
                 i18n.tr("状态栏读取 config.ini 失败，使用默认值: {type_name}: {e}", type_name=type(e).__name__, e=e)
@@ -1093,21 +1101,25 @@ class MainWindow(QMainWindow):
     # ─── URL 配置页 ───
 
     def load_url_config(self) -> None:
-        os.makedirs(os.path.dirname(self.url_config_file), exist_ok=True)
-        if not os.path.exists(self.url_config_file):
-            with open(self.url_config_file, "w", encoding="utf-8-sig") as f:
-                f.write("")
         try:
+            # 建目录/建空文件同样纳入 try（M-16）：只读配置目录或文件被占用时不得让 GUI 启动崩溃。
+            os.makedirs(os.path.dirname(self.url_config_file), exist_ok=True)
+            if not os.path.exists(self.url_config_file):
+                with open(self.url_config_file, "w", encoding="utf-8-sig") as f:
+                    f.write("")
             with open(self.url_config_file, "r", encoding="utf-8-sig") as f:
                 content = f.read()
+            file_mtime = os.path.getmtime(self.url_config_file)
         except Exception as e:
             self._queue_log(i18n.tr("加载配置文件失败: {err}", err=e), "error")
             return
         # 每次真正读到磁盘都刷新磁盘基线，否则保存前的冲突裁决会拿过期基线比对。
         self._url_disk_snapshot = content
         current = normalize_editor_text(self.config_page.content())
-        self._url_last_mtime = os.path.getmtime(self.url_config_file)
+        self._url_last_mtime = file_mtime
         if normalize_editor_text(content) == current:
+            # 早退同样同步保存基线（M-16）：否则后续冲突裁决会继续用旧基线误报。
+            self._config_baseline = normalize_editor_text(content)
             return
         self.config_page.set_content(content)
         # 刚从磁盘载入 → 与磁盘一致，记为已保存基线
@@ -1119,7 +1131,12 @@ class MainWindow(QMainWindow):
         # MID-2252：整文件写回前必须重读磁盘并与上次读到的基线比对。录制子进程运行期
         # 确实在写 URL_config.ini（回写主播名、归一 URL、把被风控的房间整行注释掉），
         # 跨进程只剩「原子替换不半写」一条保护，丢失更新只能显式检测 + 交用户裁决。
-        if config_change_verdict(self._url_disk_snapshot, disk_now, editor_text, self._config_baseline) == "conflict":
+        _verdict = config_change_verdict(self._url_disk_snapshot, disk_now, editor_text, self._config_baseline)
+        if _verdict == "reload":
+            # 磁盘被外部改过而编辑器无改动：静默跟随磁盘，不得拿旧 editor_text 覆盖外部改动（M-16）。
+            self.load_url_config()
+            return
+        if _verdict == "conflict":
             answer = QMessageBox.question(
                 self,
                 i18n.tr("配置文件已变更"),
@@ -1199,7 +1216,8 @@ class MainWindow(QMainWindow):
                 return False
             rooms = parse_url_config(self.url_config_file)
         except OSError:
-            return True
+            # 配置不可读时 fail-closed：返回 True 会拉起子进程撞 input() 无输出挂起（M-16）。
+            return False
         return any(bool(room.get("enabled")) and str(room.get("url", "")).strip() for room in rooms)
 
     def start_recording(self) -> None:

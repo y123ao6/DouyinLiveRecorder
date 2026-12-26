@@ -76,6 +76,7 @@ import configparser
 import datetime
 import random
 import re
+import shlex
 import signal
 import subprocess
 import tempfile
@@ -151,7 +152,7 @@ from src.stream_select import (
 )
 
 # 死引用的唯一判据：生产代码零引用**且**测试零依赖。本列表刻意不含 converts_m4a / segment_video /
-# shlex / Mapping（生产零引用，留着会让人误以为「音频直出 / 分段转码」链路已接通）；
+# Mapping（生产零引用，留着会让人误以为「音频直出 / 分段转码」链路已接通）；
 # _run_ffmpeg_checked 与 _validate_stream_url 虽在本文件无调用点，但分别是 tests/test_main_fixes.py
 # 的 patch 目标与 9 处直调锁（末位放行 / 分片假绿），删除会让用例 AttributeError，故保留。
 from src.video_postprocess import (
@@ -160,6 +161,10 @@ from src.video_postprocess import (
     generate_subtitles,
     get_startup_info,
 )
+
+# 配置写锁唯一事实源：与 Web/GUI 写 config.ini 共用同一把 RLock（M-11，详见 web_config
+# _config_write_lock 注释）。原先 main 自建一把独立锁，与 web_config 的行级写锁互不互斥。
+from src.web_config import _config_write_lock as file_update_lock
 
 # ---- Rust 加速层（可选降级） ----
 # 规格见 docs/rust-acceleration/spec-phase1-url-matching.md §3.2：扩展缺失（无 Rust 工具链的
@@ -299,8 +304,7 @@ rstr: str = r"[\/\\\:\*\？?\"\<\>\|&#.。,， ~！·% ]"  # 文件名字符过
 default_path: str = f"{script_path}/downloads"  # 默认下载目录
 # 模块导入不建目录：任何 `import main`（GUI / Web / 测试）都不应在宿主机产生磁盘副作用。
 # 下载目录由 main() 入口与录制路径按需创建。
-# RLock：主循环持锁读配置期间可能再次进入 read_config_value 的写入路径，可重入避免同线程死锁
-file_update_lock: threading.RLock = threading.RLock()  # 配置文件读写锁（防多线程写入冲突）
+# file_update_lock 已别名到 src.web_config._config_write_lock（见文件上方 import，M-11 单锁事实源）。
 
 # 录制状态全局锁（保护 recording/running_list/monitoring/recording_time_list）
 record_state_lock: threading.Lock = threading.Lock()
@@ -620,11 +624,18 @@ def safe_exit(_signum: int, _frame: types.FrameType | None) -> None:
     sys.exit(0)
 
 
-# 注册信号处理器
-_ = signal.signal(signal.SIGINT, safe_exit)
-_ = signal.signal(signal.SIGTERM, safe_exit)
-if hasattr(signal, "SIGBREAK"):
-    _ = signal.signal(signal.SIGBREAK, safe_exit)
+# 注册信号处理器（仅显式入口调用）：模块导入期不得注册进程级信号处理器，否则 `import main`
+# 会覆盖 web.py 托盘模式已安装的 SIGINT handler，且与「导入无进程副作用」约定冲突。
+def _install_signal_handlers() -> None:
+    # signal.signal 只能在主线程调用：web.py 把 main.main 放在守护线程（non_interactive=True），
+    # 线程内调用会抛 ValueError，故非主线程静默跳过（Web 进程由 uvicorn / 托盘路径自行接管信号）。
+    if threading.current_thread() is not threading.main_thread():
+        return
+    _ = signal.signal(signal.SIGINT, safe_exit)
+    _ = signal.signal(signal.SIGTERM, safe_exit)
+    if hasattr(signal, "SIGBREAK"):
+        _ = signal.signal(signal.SIGBREAK, safe_exit)
+
 
 # 进程退出兜底（硬杀 / 未捕获异常 / Web 面板退出等非优雅路径）。
 # atexit 为 LIFO：archive_runtime_logs 必须先注册，才会最后执行——四份运行日志按
@@ -1515,23 +1526,35 @@ def check_subprocess(
 
         if script_command:
             logger.debug("开始执行脚本命令!")
-            if "python" in script_command:
-                params = [
-                    f'--record_name "{record_name}"',
-                    f'--save_file_path "{save_file_path}"',
-                    f"--save_type {save_type}",
-                    f"--split_video_by_time {_split_output}",
-                    f"--converts_to_mp4 {converts_to_mp4}",
+            # Python 解释器判据按首 token 精确匹配（原 `"python" in script_command` 会被路径/参数里
+            # 任意 python 子串误命中）；参数逐个 shlex.quote/join，含引号或反斜杠的保存路径不再
+            # 被 shlex.split 拆坏（M-14）。
+            _script_tokens: list[str] = script_command.strip().split(maxsplit=1)
+            _first_token = _script_tokens[0] if _script_tokens else ""
+            _prog_name = os.path.splitext(os.path.basename(_first_token))[0].lower()
+            _is_python = _prog_name in ("python", "python3", "py") or _prog_name.startswith("python3.")
+            if _is_python:
+                _tokens = [
+                    "--record_name",
+                    record_name,
+                    "--save_file_path",
+                    save_file_path,
+                    "--save_type",
+                    str(save_type),
+                    "--split_video_by_time",
+                    str(_split_output),
+                    "--converts_to_mp4",
+                    str(converts_to_mp4),
                 ]
             else:
-                params = [
-                    f'"{record_name.split(" ", maxsplit=1)[-1]}"',
-                    f'"{save_file_path}"',
-                    save_type,
+                _tokens = [
+                    record_name.split(" ", maxsplit=1)[-1],
+                    save_file_path,
+                    str(save_type),
                     f"split_video_by_time:{_split_output}",
                     f"converts_to_mp4:{converts_to_mp4}",
                 ]
-            script_command = script_command.strip() + " " + " ".join(params)
+            script_command = script_command.strip() + " " + shlex.join(_tokens)
             run_script(script_command)
             logger.debug("脚本命令执行结束!")
         # 流正常结束 = 平台健康：按 host 记成功样本，并撤销该源地址的探针退避（与失败分支配对）
@@ -2049,6 +2072,8 @@ def _resolve_huya_com(ctx: _PlatformResolveContext) -> None:
 
 # 短码 → 房间段缓存：映射稳定，进程内缓存避免每轮多发一次 301。
 # dict 单键读写受 GIL 保护且同键写入幂等，最坏只是重复解析一次，无需加锁。
+# 容量上限防未受限配置 URL 引发的无界增长（L-02）：达到阈值整体清空，短码映射可重建。
+_ROOM_CACHE_MAX_ENTRIES = 512
 _HY_FAN_ROOM_CACHE: dict[str, str] = {}
 
 
@@ -2147,6 +2172,8 @@ def _resolve_hy_fan(ctx: _PlatformResolveContext) -> None:
                 )
                 ctx.unrecognized = True
                 return
+            if len(_HY_FAN_ROOM_CACHE) >= _ROOM_CACHE_MAX_ENTRIES:
+                _HY_FAN_ROOM_CACHE.clear()
             _HY_FAN_ROOM_CACHE[segment] = room_segment
     ctx.record_url = f"https://www.huya.com/{room_segment}"
     _resolve_huya_com(ctx)
@@ -2338,6 +2365,8 @@ def _resolve_b23_tv(ctx: _PlatformResolveContext) -> None:
                 )
                 ctx.unrecognized = True
                 return
+            if len(_B23_TV_ROOM_CACHE) >= _ROOM_CACHE_MAX_ENTRIES:
+                _B23_TV_ROOM_CACHE.clear()
             _B23_TV_ROOM_CACHE[segment] = room_id
     ctx.record_url = f"https://live.bilibili.com/{room_id}"
     _resolve_live_bilibili_com(ctx)
@@ -2582,7 +2611,7 @@ def _resolve_flextv_co_kr(ctx: _PlatformResolveContext) -> None:
                             e=e,
                         )
                     )
-            if "play_url_list" in json_data:
+            if json_data and "play_url_list" in json_data:
                 port_info = asyncio.run(stream.get_stream_url(json_data, record_quality, spec=True))
             else:
                 port_info = json_data
@@ -5149,6 +5178,9 @@ def main(non_interactive: bool = False) -> None:
         yingke_cookie, \
         yiqilive_cookie
     global youtube_cookie, yy_cookie, zhihu_cookie
+
+    # 信号处理器由 CLI 入口安装；Web 侧 main.main 在守护线程运行时会自动跳过。
+    _install_signal_handlers()
 
     # FFmpeg 网关放在 main() 入口：模块级 sys.exit(1) 会在 import main 时杀死 uvicorn。
     # 缺失时告警并 return，录制引擎线程干净退出而 Web 面板继续服务；CLI 也从这里退出，避免硬退。

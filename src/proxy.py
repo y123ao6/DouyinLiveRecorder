@@ -154,12 +154,22 @@ class ProxyInfo:
                 return
 
             # IPv6 带端口形态：Windows 注册表 ProxyServer 常存 "[::1]:8080"，必须单独识别，
-            # 否则被 IPv4/域名正则双重拒
-            if self.ip.startswith("[") and self.ip.endswith("]"):
+            # 否则被 IPv4/域名正则双重拒。括号内必须是合法 IPv6 字面量，不能见冒号即放行。
+            if self.ip.startswith("[") or self.ip.endswith("]"):
+                if not (self.ip.startswith("[") and self.ip.endswith("]")):
+                    raise ValueError("Invalid IPv6 address format")
+                try:
+                    _ = ipaddress.IPv6Address(self.ip[1:-1].split("%", 1)[0])
+                except ValueError as e:
+                    raise ValueError("Invalid IPv6 address format") from e
                 return
             # 不带方括号的裸 IPv6（"::1" / "2001:db8::1"，registry 实际格式少见，作兜底）；
             # 走到此处必然已带端口——无端口形态已在 __post_init__ 开头放行
             if ":" in self.ip:
+                try:
+                    _ = ipaddress.IPv6Address(self.ip.split("%", 1)[0])
+                except ValueError as e:
+                    raise ValueError("Invalid IPv6 address format") from e
                 return
 
             ip_pattern = r"^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$"

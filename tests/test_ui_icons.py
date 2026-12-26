@@ -26,16 +26,19 @@ _REPO_ICON = Path(__file__).resolve().parent.parent / "assets" / "app.ico"
 
 
 def _build_ico(sizes: tuple[int, ...]) -> bytes:
-    # 拼一个只含目录项的 ICO：本模块的判据全在 ICONDIR 上，不需要真图像数据。
+    # 拼一个含最小合法图像负载的 ICO：M-16 后 validate_icon_bytes 会校验目录项声明的
+    # bytes_in_res/image_offset 不越界，纯目录项（负载 0 字节）按坏文件拒绝。
     # （真要驱动 Qt 解码的用例走 _REPO_ICON，见 tests/test_gui_qt_units.py。）
     header = b"\x00\x00\x01\x00" + struct.pack("<H", len(sizes))
+    payload = b"\x00" * len(sizes)
+    dir_end = 6 + 16 * len(sizes)
     entries = b""
-    for side in sizes:
+    for idx, side in enumerate(sizes):
         # 目录项：w(1) h(1) colors(1) reserved(1) planes(2) bpp(2) size(4) offset(4)
         # 宽高写 0 表示 256（协议规定），这也是 probe_ico_sizes 必须还原的口径
         encoded = 0 if side >= 256 else side
-        entries += struct.pack("<BBBBHHII", encoded, encoded, 0, 0, 1, 32, 0, 0)
-    return header + entries
+        entries += struct.pack("<BBBBHHII", encoded, encoded, 0, 0, 1, 32, 1, dir_end + idx)
+    return header + entries + payload
 
 
 class TestProbeIcoSizes:

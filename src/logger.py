@@ -21,6 +21,7 @@ from src.config_bool import parse_config_bool
 
 __all__ = [
     "logger",
+    "script_path",
     "rebind_console_sink",
     "child_process_env",
     "remove_file_sinks",
@@ -88,12 +89,35 @@ def get_room_context() -> str:
     return _room_var.get()
 
 
+def _mask_log_message(message: str) -> str:
+    # 日志消息统一脱敏（治本层）：单靠调用点逐个记得过 mask_credentials 会漏掉调度/包装层，
+    # 异常文本里内嵌的代理账密或带签名参数的 URL 会随轮转日志长期落盘。延迟取 utils 模块以避开
+    # logger 导入期与 src.utils 的循环导入；utils 尚未装载完成或脱敏失败时原样返回，不影响落日志。
+    utils_module = sys.modules.get("src.utils")
+    mask = getattr(utils_module, "mask_credentials", None) if utils_module is not None else None
+    if mask is None:
+        try:
+            from src import utils as utils_module
+        except Exception:
+            return message
+        mask = getattr(utils_module, "mask_credentials", None)
+    if not callable(mask):
+        return message
+    try:
+        return str(mask(message))
+    except Exception:
+        return message
+
+
 def _room_patcher(record: Record) -> None:
     # extra 里已有非空值 = 调用点显式 bind() / contextualize(room=...)，其优先级高于
     # 线程级兜底（patcher 在 extra 合并之后执行，不判断就会静默覆盖调用点绑定）。
     room = _room_var.get()
     if room and not record["extra"].get(ROOM_FIELD):
         record["extra"][ROOM_FIELD] = room
+    message = record.get("message")
+    if isinstance(message, str) and message:
+        record["message"] = _mask_log_message(message)
 
 
 # configure(extra=...) 只重置默认 extra 字典，handlers 缺省时不动已注册 sink；

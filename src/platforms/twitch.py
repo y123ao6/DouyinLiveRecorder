@@ -24,6 +24,10 @@ _COLOR_RE = re.compile(r"color=#([a-zA-Z0-9]{6});")
 
 
 # Twitch 弹幕客户端：基于 IRC over WebSocket 匿名进房并解析 PRIVMSG 聊天消息。
+# 半行缓冲上限（字符）：IRC 单行正常 < 1KB，64K 足以容纳任何合法行并阻断无换行帧的无界累积。
+_MAX_LINE_BUF_CHARS = 64 * 1024
+
+
 class TwitchDanmaku(DanmakuBase):
     heartbeat_interval = 40.0  # IRC 侧无服务端心跳，靠本端按时发 PONG 保活
 
@@ -36,6 +40,8 @@ class TwitchDanmaku(DanmakuBase):
 
     # 启动监听：解析频道名 → 确定代理 → 建立 WebSocket 长连接；无频道名时回调 on_close 并返回。
     async def start(self, args: Any) -> None:
+        # M-20：重连后不得把上次连接的半行拼到新连接首行；同时清空缓冲防残留污染。
+        self._line_buf = ""
         proxy = None
         if isinstance(args, dict):
             self._channel = str(args.get("channel", ""))
@@ -114,6 +120,10 @@ class TwitchDanmaku(DanmakuBase):
         text = self._line_buf + text
         _parts = text.split("\n")
         self._line_buf = _parts.pop()  # 末段可能不完整，留到下帧
+        if len(self._line_buf) > _MAX_LINE_BUF_CHARS:
+            # 连续无换行帧（单帧上限 8MiB）可把半行缓冲无限撑大，也是重连首行误解析的来源；
+            # 超限即丢弃残片并重新同步到下一换行。
+            self._line_buf = ""
         for line in _parts:
             line = line.strip("\r")
             if line.startswith("PING"):

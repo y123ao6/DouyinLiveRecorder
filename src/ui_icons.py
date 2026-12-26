@@ -122,6 +122,20 @@ def probe_ico_sizes(data: bytes) -> tuple[tuple[int, int], ...] | None:
         return None
 
 
+def _ico_payloads_valid(data: bytes) -> bool:
+    # M-16：目录项声明的图像负载必须真实存在且不越界——只查目录头尺寸时，38 字节无任何图像
+    # 负载的 ICO 也能通过校验并落盘，Qt 加载阶段才发现是坏图标。
+    count = struct.unpack_from("<H", data, 4)[0]
+    dir_end = _ICONDIR_HEADER_SIZE + count * _ICONDIR_ENTRY_SIZE
+    for i in range(count):
+        entry_off = _ICONDIR_HEADER_SIZE + i * _ICONDIR_ENTRY_SIZE
+        bytes_in_res = struct.unpack_from("<I", data, entry_off + 8)[0]
+        image_offset = struct.unpack_from("<I", data, entry_off + 12)[0]
+        if bytes_in_res == 0 or image_offset < dir_end or image_offset + bytes_in_res > len(data):
+            return False
+    return True
+
+
 def validate_icon_bytes(data: bytes, max_bytes: int = MAX_ICON_BYTES) -> IconCheck:
     # 三段校验：体积 → 结构（是否 ICO）→ 分辨率（16 必含、256 建议）。顺序不可换：先挡体积，
     # 才不会把 100MB 的文件读进结构解析里。
@@ -135,6 +149,9 @@ def validate_icon_bytes(data: bytes, max_bytes: int = MAX_ICON_BYTES) -> IconChe
     if not any(w == TRAY_ICON_SIZE and h == TRAY_ICON_SIZE for w, h in sizes):
         # 托盘硬性准入：缺 16 档时系统从大图硬缩，16px 下圆环与圆点糊成一片
         return IconCheck(False, "no_tray_size", sizes)
+    if not _ico_payloads_valid(data):
+        # 目录项指向越界/零长负载：尺寸看着合规但实际无图像数据，按坏 ICO 拒绝
+        return IconCheck(False, "not_ico", sizes)
     if not any(w >= APP_ICON_SIZE and h >= APP_ICON_SIZE for w, h in sizes):
         # 仅提示：资源管理器大图标 / Alt+Tab 会取最大档，缺 256 只是放大发虚，不影响可用性
         return IconCheck(True, "no_app_size", sizes)
@@ -152,7 +169,7 @@ def install_icon_bytes(data: bytes, app_root: str | Path, filename: str = DEFAUL
     if not check.ok:
         return None
     store = ensure_icon_store(app_root)
-    target = store / safe_filename(filename or DEFAULT_ICON_FILENAME)
+    target = store / safe_filename(filename or DEFAULT_ICON_FILENAME, DEFAULT_ICON_FILENAME)
     try:
         target.write_bytes(data)
     except Exception as e:
@@ -178,7 +195,9 @@ def install_icon_file(source: str | Path, app_root: str | Path) -> Path | None:
     if src.suffix.lower() not in SUPPORTED_ICON_SUFFIXES:
         return None
     try:
-        data = src.read_bytes()
+        # 最多读上限+1 字节：超限由 validate_icon_bytes 判 too_large，避免先把超大文件整份读进内存（M-16）。
+        with open(src, "rb") as f:
+            data = f.read(MAX_ICON_BYTES + 1)
     except Exception as e:
         logger.warning(
             i18n.tr(

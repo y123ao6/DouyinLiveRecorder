@@ -12,6 +12,7 @@
 
     var Motion = {};
     var rafId = null;
+    var rafIsTimeout = false;
     var canvas = null;
     var cctx = null;
     var particles = [];
@@ -104,11 +105,35 @@
         cctx.globalAlpha = 1;
     }
 
+    function requestFrame() {
+        var w = win();
+        if (typeof w.requestAnimationFrame === "function") {
+            rafIsTimeout = false;
+            rafId = w.requestAnimationFrame(loop);
+        } else {
+            // 回退定时器必须带间隔：0ms 会退化成忙循环，且 destroy 需要用 clearTimeout 取消。
+            rafIsTimeout = true;
+            rafId = setTimeout(loop, 16);
+        }
+    }
+
+    function cancelFrame() {
+        if (rafId == null) return;
+        try {
+            if (rafIsTimeout) {
+                clearTimeout(rafId);
+            } else if (typeof win().cancelAnimationFrame === "function") {
+                win().cancelAnimationFrame(rafId);
+            }
+        } catch (e) { /* noop */ }
+        rafId = null;
+    }
+
     function loop() {
         if (!running) return;
         // 页面不可见：跳过步进与绘制，仍保留循环以便回到前台续跑（避免卸载/重建成本）。
         if (!doc().hidden) { step(); draw(); }
-        rafId = (win().requestAnimationFrame || setTimeout)(loop);
+        requestFrame();
     }
 
     // 背景 canvas：优先复用 index.html 静态声明的 #bg-canvas，缺失时自建并挂到 body。
@@ -133,7 +158,7 @@
     function start() {
         if (running || !canvas || !cctx) return;
         running = true;
-        rafId = (win().requestAnimationFrame || setTimeout)(loop);
+        requestFrame();
     }
 
     // 滚动入场：对 .panel / .stat-card / [data-reveal] 加 .reveal（初始隐藏），
@@ -187,10 +212,7 @@
     // 清理：停止循环、断开观察器、移除 resize 监听、拆掉自建 canvas。
     Motion.destroy = function () {
         running = false;
-        if (rafId != null && win().cancelAnimationFrame) {
-            try { win().cancelAnimationFrame(rafId); } catch (e) { /* noop */ }
-        }
-        rafId = null;
+        cancelFrame();
         if (io && io.disconnect) { try { io.disconnect(); } catch (e) { /* noop */ } io = null; }
         if (win().removeEventListener) win().removeEventListener("resize", resize);
         if (canvas && canvas.parentNode && canvas.parentNode.removeChild) {

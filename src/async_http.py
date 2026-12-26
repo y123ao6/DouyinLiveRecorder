@@ -99,7 +99,10 @@ async def _get_client(
     # 避免不同调用方覆盖彼此的超时。
     current_loop = asyncio.get_running_loop()
     current_thread = threading.current_thread()
-    key: _CacheKey = (proxy_addr or "", verify, http2, current_loop)
+    # 缓存键取有效代理（显式代理优先，否则环境解析值）：与 _build_client 的实际传输口径一致，
+    # 避免 HTTP_PROXY/NO_PROXY 变化后复用旧代理连接池（L-02）。
+    effective_proxy = proxy_addr or resolve_environment_proxy()
+    key: _CacheKey = (effective_proxy or "", verify, http2, current_loop)
     # 不能「锁外创建 + 锁内无条件覆盖写」——两个协程并发首建同一 key 时后写者
     # 覆盖先写者，被覆盖的 AsyncClient 从此无引用、连接池无人 aclose，随房间数累积泄漏。故改为
     # 「探查 → 按需创建 → 写前二次检查 → 落败者主动关闭自建实例」。
@@ -361,6 +364,13 @@ async def async_req(
         verify = config.ssl_verify
     try:
         proxy_addr = utils.handle_proxy_addr(proxy_addr)
+        # 入口内网/保留目标前置判定（与 sync_req 入口、get_response_status 及逐跳钩子同一份判据）：
+        # 原先只有响应的逐跳钩子事后拒绝，首请求（含带 Cookie / 请求体的 POST）仍会先送达
+        # 回环/云元数据等内网服务；前置拒绝保证一个字节都不发，失败走既有空值返回契约。
+        effective_proxy = proxy_addr or resolve_environment_proxy()
+        entry_reason = _redirect_hop_rejection_reason(url, effective_proxy)
+        if entry_reason is not None:
+            raise _RedirectHopRejected(url, entry_reason)
         # return_cookies=True 的调用点全部是「登录 / 取 Cookie / 刷新 token」，而共享缓存客户端带
         # 持久 cookie jar——httpx 会把响应的 Set-Cookie 存进客户端并在后续同域请求自动附上，导致
         # A 账号登录拿到的 session cookie 被 B 账号/其它房间的请求带上（登录串号 + 风控指纹异常）。
@@ -590,7 +600,7 @@ class _RedirectHopRejected(httpx.HTTPError):
         # 消息文本只进日志的 {e} 位（两侧调用方都还会再过一次 mask_credentials），属诊断数据
         # 而非用户可见文案模板，故不走 i18n.tr()：新增 tr 串必须同步四语目录 + web/app.js 并
         # 重编 .mo（AGENTS「i18n 文案、目录与占位符」），那些文件不在本次改动范围内。
-        super().__init__(f"重定向逐跳复检拒绝落地目标: {utils.mask_credentials(hop_url)} - {reason}")
+        super().__init__(f"出站目标安全复核拒绝: {utils.mask_credentials(hop_url)} - {reason}")
 
 
 # ── 跨源重定向的凭据头剥离（CODE_REVIEW_2026-11-04 S-01） ─────────────────

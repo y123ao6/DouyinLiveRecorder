@@ -130,8 +130,9 @@ index.html
 *.manifest
 
 # ---------- 配置文件（含敏感信息，运行时通过卷挂载 ./config 提供）----------
-config/config.ini
-config/URL_config.ini
+config/*.ini
+config/icons/
+config/fonts/
 
 # ---------- 录制产物 / 日志 / 备份（运行时通过卷挂载提供，不固化进镜像）----------
 downloads/
@@ -163,9 +164,16 @@ i18n/**/*.po
 # _out_*.txt：2026-09-22/23 新增形态——各组修复代理的重定向输出，绝不该进镜像上下文。
 # _probe_*.py：并行修复组新建的临时探针脚本（与 .gitignore 同源维护，2026-09-26 补入此处）。
 #   刻意**不**在此排 _FIX_BRIEF_*.md / _i18n_pending.json / _run.py（由主会话收尾统一处置）。
+*_tmp_*.py
+tmp_*.py
+mock_*.py
+*_tmp_*.txt
+tmp_*.txt
 *.tmp
 *.temp
 *.bak
+*.swp
+*.swo
 *.log
 *.jsonl
 *.pyc_probe_tmp

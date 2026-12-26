@@ -159,6 +159,9 @@
     var roomsChain = makePollChain();
     var configChain = makePollChain();
     var filesChain = makePollChain();
+    var qualityChain = makePollChain();
+    // saveConfig 重入闸门：认证复验窗只禁用按钮，非阻塞期间仍可能被脚本/快捷键再次触发。
+    var configSaving = false;
 
     // 画质选项状态：qualityOptions 为用户已选档位（渲染下拉与 chips），
     // qualityBuiltin 为引擎支持的全部内置档位（渲染「添加画质」候选项）。
@@ -243,6 +246,7 @@
         var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
         var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, API_TIMEOUT_MS) : null;
         var resp;
+        var text;
         try {
             resp = await fetch(path, {
                 method: opts.method || 'GET',
@@ -250,13 +254,15 @@
                 body: body,
                 signal: ctrl ? ctrl.signal : undefined,
             });
+            // 超时保护必须覆盖响应体读取（M-17）：响应头已到但 body 卡住时，原先 finally 已清
+            // 定时器，轮询链会永久冻结在 await resp.text()。
+            text = await resp.text();
         } catch (e) {
             // 超时与网络失败统一为可识别的错误，交给调用方决定退避
             throw new Error(e && e.name === 'AbortError' ? 'timeout' : String(e));
         } finally {
             if (timer) clearTimeout(timer);
         }
-        var text = await resp.text();
         if (resp.status === 401) {
             setToken('');
             showLogin();
@@ -686,6 +692,18 @@
         document.documentElement.setAttribute('lang', currentLang.replace('_', '-'));
     }
 
+    // 语言切换后刷新非静态节点上的动态 t() 文案（画质选项/配置提示/房间表/弹幕流）。
+    // 配置容器本身不能被 applyTranslations 重刷（会清掉未保存输入），但其叶子提示节点带
+    // data-i18n，会随静态扫描一起更新；这里只重绘由脚本拼装的动态区域。
+    function refreshDynamicTranslations() {
+        updateSslPlatformHint();
+        renderQualityOptions();
+        var roomsView = $('rooms-view');
+        if (roomsView && !roomsView.classList.contains('hidden')) loadRooms();
+        var dmView = $('danmaku-view');
+        if (dmView && !dmView.classList.contains('hidden')) dmRenderStream();
+    }
+
     // 初始化语言选择器：读后端当前语言（失败回退本地偏好 safeGetItem，sessionStorage 优先），渲染选项
     function initLanguage() {
         var sel = $('language-select');
@@ -723,6 +741,7 @@
             var sel = $('language-select');
             if (sel) sel.value = currentLang;
             applyTranslations();
+            refreshDynamicTranslations();
             if (res && res.fallback) {
                 // 回退说明由后端给出（含目标语言与生效语言），是本地化过的文案
                 toast(res.notice || t('toast.langSwitched'), 'info');
@@ -789,14 +808,18 @@
         } else if (name === 'dashboard') {
             startSSE();
             // MID-2240：loadLogs 只在切到仪表盘时拉一次，长期停留就永远看不到新日志，故交给轮询续期。
-            loadLogs();
             startLogsPolling();
+            var myLogsEpoch = logsEpoch;
+            loadLogs(function () {
+                return !logStopped && logsEpoch === myLogsEpoch;
+            });
         }
     }
 
     // 9. showLogin
     function showLogin() {
         hideAllViews();
+        removeAuthWarning();
         // MID-38：登录页不得留登出入口——token 已被（或即将被）清空，此处是唯一的收起时机。
         setLogoutVisible(false);
         var lv = $('login-view');
@@ -952,15 +975,21 @@
     // 并用 _backendMarkedDown 做状态闸门：只有真出现过断开态才还原标签，健康轮次零噪音、
     // 也不会把弹幕流区域反复改写。
     var _backendMarkedDown = false;
+    var _backendStatusOverlay = false;
 
     function markBackendUnreachable(flag) {
         var el = $('danmaku-stream');
         if (!el) return;
         if (flag) {
             _backendMarkedDown = true;
+            // 弹幕缓冲已有内容时不覆盖已渲染的弹幕流（dashboard 状态轮询与弹幕视图共用同一节点）。
+            if (dmMessages.length > 0) return;
+            _backendStatusOverlay = true;
             el.textContent = t('danmaku.disconnected');
         } else if (_backendMarkedDown) {
             _backendMarkedDown = false;
+            if (!_backendStatusOverlay) return;
+            _backendStatusOverlay = false;
             el.textContent = t('danmaku.connected');
         }
     }
@@ -1110,6 +1139,7 @@
     // 「实时日志」名不副实。节拍取 5s：日志不是秒级指标，而 /api/logs 是读文件、比 /api/status 更重，
     // 没必要同频。可见性感知与弹幕轮询同型：页面隐藏即停。logTimer 已由 logsChain 承载（机制见 10b）。
     var logsChain = makePollChain();
+    var logsEpoch = 0;
     var logStopped = true;
     var LOGS_POLL_INTERVAL = 5000;
     function startLogsPolling() {
@@ -1127,6 +1157,7 @@
     }
     function stopLogsPolling() {
         logStopped = true;
+        logsEpoch += 1;
         logsChain.halt();
     }
 
@@ -1349,12 +1380,15 @@
     // qualityBuiltin 与 qualityOptions 的差值即「添加画质」的候选项。增删后 PUT 回写，以后端返回的
     // 规范化列表为准（非法项由后端剔除）。
     async function loadQualityOptions() {
+        var myGen = qualityChain.halt();
         try {
             var data = await api('/api/rooms/qualities');
+            if (!qualityChain.isCurrent(myGen)) return;
             qualityOptions = Array.isArray(data.options) ? data.options.slice() : [];
             qualityBuiltin = Array.isArray(data.builtin) ? data.builtin.slice() : qualityOptions.slice();
             renderQualityOptions();
         } catch (e) {
+            if (!qualityChain.isCurrent(myGen)) return;
             toast(t('toast.qualityLoadFailed') + (e.message || ''), 'error');
         }
     }
@@ -1446,12 +1480,15 @@
 
     // 增删后统一走这里回写：PUT 成功后以后端返回的规范化列表为准（非法项会被后端剔除）
     async function saveQualityOptions(next) {
+        var myGen = qualityChain.halt();
         try {
             var data = await api('/api/rooms/qualities', { method: 'PUT', body: { options: next } });
+            if (!qualityChain.isCurrent(myGen)) return false;
             qualityOptions = Array.isArray(data.options) ? data.options.slice() : next.slice();
             renderQualityOptions();
             return true;
         } catch (e) {
+            if (!qualityChain.isCurrent(myGen)) return false;
             toast(t('toast.qualitySaveFailed') + (e.message || ''), 'error');
             return false;
         }
@@ -1575,6 +1612,7 @@
             if (!configChain.isCurrent(myGen)) return;
             configBackup = JSON.parse(JSON.stringify(cfg));
             var html = '';
+            var fieldSeq = 0;
             for (var section in cfg) {
                 if (!cfg.hasOwnProperty(section)) continue;
                 html += '<div class="config-group"><h4>[' + esc(section) + ']</h4>';
@@ -1590,22 +1628,26 @@
                     var hintHtml = '';
                     var rowClass = 'config-row';
                     var readOnly = '';
+                    var fieldId = 'config-field-' + (fieldSeq++);
                     if (DEPRECATED_CONFIG_KEYS.hasOwnProperty(key)) {
                         // 废弃键：只读置灰，提示整合去向，防止误改无效配置
                         rowClass += ' row-deprecated';
                         readOnly = ' readonly';
-                        hintHtml = '<div class="config-hint hint-off">' + esc(t(DEPRECATED_CONFIG_KEYS[key])) + '</div>';
+                        hintHtml = '<div class="config-hint hint-off" data-i18n="'
+                            + esc(DEPRECATED_CONFIG_KEYS[key]) + '">' + esc(t(DEPRECATED_CONFIG_KEYS[key])) + '</div>';
                     } else if (key === HTTPS_RECORD_KEY) {
-                        hintHtml = '<div class="config-hint">' + esc(t('config.hint.https')) + '</div>';
+                        hintHtml = '<div class="config-hint" data-i18n="config.hint.https">'
+                            + esc(t('config.hint.https')) + '</div>';
                     } else if (key === SSL_PLATFORM_KEY) {
                         hintHtml = '<div class="config-hint" id="ssl-platform-hint"></div>';
                     }
                     if (masked) {
-                        hintHtml += '<div class="config-hint hint-masked">' + esc(t('config.hint.masked')) + '</div>';
+                        hintHtml += '<div class="config-hint hint-masked" data-i18n="config.hint.masked">'
+                            + esc(t('config.hint.masked')) + '</div>';
                     }
                     html += '<div class="' + rowClass + '">'
-                        + '<label>' + esc(key) + '</label>'
-                        + '<input type="' + inputType + '" data-section="' + esc(section) + '"'
+                        + '<label for="' + fieldId + '">' + esc(key) + '</label>'
+                        + '<input id="' + fieldId + '" type="' + inputType + '" data-section="' + esc(section) + '"'
                         + ' data-key="' + esc(key) + '" value="' + esc(val) + '"'
                         + (masked ? ' data-masked="1"' : '') + readOnly + '>'
                         + hintHtml
@@ -1664,7 +1706,7 @@
         var n = 0;
         for (var j = from; j < inputs.length; j++) {
             var it = inputs[j];
-            if (it.value === SENSITIVE_MASK) continue;
+            if (it.getAttribute('data-masked') === '1' && it.value === SENSITIVE_MASK) continue;
             var sec = it.getAttribute('data-section');
             var k = it.getAttribute('data-key');
             var old = (configBackup && configBackup[sec]) ? configBackup[sec][k] : undefined;
@@ -1697,7 +1739,7 @@
         if (input) input.value = '';
         if (modal) modal.classList.add('hidden');
         var saveBtn = $('config-save-btn');
-        if (saveBtn) saveBtn.disabled = false;
+        if (saveBtn) saveBtn.disabled = configSaving;
         var resolve = _reauthResolver;
         _reauthResolver = null;
         if (resolve) resolve(value || '');
@@ -1731,6 +1773,10 @@
     }
 
     async function saveConfig() {
+        if (configSaving) return;
+        configSaving = true;
+        var saveBtnGuard = $('config-save-btn');
+        if (saveBtnGuard) saveBtnGuard.disabled = true;
         var inputs = document.querySelectorAll('#config-container input');
         var count = 0;
         var skippedBlank = 0;
@@ -1746,8 +1792,8 @@
             var section = inp.getAttribute('data-section');
             var key = inp.getAttribute('data-key');
             var newVal = inp.value;
-            if (newVal === SENSITIVE_MASK) continue;
             var masked = inp.getAttribute('data-masked') === '1';
+            if (masked && newVal === SENSITIVE_MASK) continue;
             if (masked && !newVal.trim()) {
                 if (!confirm(t('config.clearSecretConfirm').replace('{k}', String(key)))) {
                     skippedBlank++;
@@ -1808,9 +1854,10 @@
                 markRowFailed(inp);
                 var pending = countRemainingDirty(inputs, i + 1);
                 showSaveStatus(t('config.partialSaved').replace('{n}', String(count)).replace('{m}', String(pending + 1)));
-                try {
-                    await loadConfig();
-                } catch (e2) { /* 回拉失败：保留行标红，至少不谎报已保存 */ }
+                // loadConfig 自身捕获失败并渲染错误态，此处无需再包一层不可达的 catch。
+                await loadConfig();
+                configSaving = false;
+                if (saveBtnGuard) saveBtnGuard.disabled = false;
                 return;
             }
         }
@@ -1826,11 +1873,11 @@
         } else {
             toast(t('config.noChanges'), 'info');
         }
-        try {
-            await loadConfig();
-        } catch (e) {
-            toast(t('toast.saveFailed') + (e.message || ''), 'error');
-        }
+        // 认证配置可能刚被开启：立即按后端真值刷新横幅（开启则撤掉旧的无认证提示）。
+        refreshAuthWarning();
+        await loadConfig();
+        configSaving = false;
+        if (saveBtnGuard) saveBtnGuard.disabled = false;
     }
 
     // 19. loadFiles —— GET /api/files?path=，按路径取目录项渲染表格，并据 path 切分重构面包屑（根目录 +
@@ -1932,7 +1979,8 @@
                 document.body.appendChild(a);
                 a.click();
                 document.body.removeChild(a);
-                URL.revokeObjectURL(url);
+                // 延后释放：部分浏览器在 click 返回后仍异步读取 object URL，同步 revoke 会让下载失败。
+                setTimeout(function () { URL.revokeObjectURL(url); }, 0);
             })
             .catch(function (e) {
                 // 响应头阶段之后出的错（blob 读取、DOM 触发下载）都已不该再有定时器，兜底判空
@@ -2181,13 +2229,7 @@
 
         // F-09 / WD-07：把「未启用认证」的风险显式呈现给用户——后端 /api/auth/status 一直返回 warning 并
         // 为此端点放行，前端若不消费，用户无认证使用面板时看不到任何提示，错失「自己去打开认证」的引导时机。
-        api('/api/auth/status')
-            .then(function (st) {
-                if (st && st.auth_required === false) {
-                    showAuthWarning(st.warning);
-                }
-            })
-            .catch(function () {});
+        refreshAuthWarning();
 
         // 启动引导：尝试拉取状态，成功则进入仪表盘，否则显示登录
         (async function () {
@@ -2212,5 +2254,23 @@
         bar.className = 'auth-warning';
         bar.textContent = text || '';
         topbar.parentNode.insertBefore(bar, topbar.nextSibling);
+    }
+
+    function removeAuthWarning() {
+        var bar = document.getElementById('auth-warning-banner');
+        if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
+    }
+
+    // 刷新认证风险横幅：初始化、保存配置成功、showLogin 时调用；认证已开启必须撤掉旧横幅（M-17）。
+    function refreshAuthWarning() {
+        api('/api/auth/status')
+            .then(function (st) {
+                if (st && st.auth_required === false) {
+                    showAuthWarning(st.warning);
+                } else {
+                    removeAuthWarning();
+                }
+            })
+            .catch(function () {});
     }
 })();

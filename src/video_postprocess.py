@@ -205,9 +205,8 @@ def _run_ffmpeg_checked(command: list[str], timeout: int = 600) -> str:
             # kill() 只杀直接子进程，孙进程握着管道写端时无超时的读取会永久挂住后处理线程；
             # 超时后抛 TimeoutExpired 交上层兜底，输出取「已读到的部分」。
             try:
-                out, _ = process.communicate(timeout=10)
+                _, _ = process.communicate(timeout=10)
             except subprocess.TimeoutExpired:
-                out = b""
                 raise
             raise
         if process.returncode != 0:

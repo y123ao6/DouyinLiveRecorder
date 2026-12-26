@@ -63,7 +63,7 @@ def get_status() -> dict[str, object]:
             # 互斥——「持了某把锁」不等于「持了对的锁」，累计值改到下面与窗口值同锁同批快照。
             # 本块只管录制集合。
     # 绑定异常对象时必须保留括号（`except A, B as e:` 非法）
-    except (RuntimeError, IndexError) as e:
+    except Exception as e:
         # 理论上不可达（写入点均已持锁）；一旦出现说明有新增路径漏锁，必须留痕
         logger.warning(
             i18n.tr("获取录制状态失败（疑似新增无锁写入路径），返回空快照: {type_name}", type_name=type(e).__name__)

@@ -17,6 +17,7 @@ import json
 import locale
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Callable, TextIO
 
@@ -281,6 +282,7 @@ def _build_translator(locale_dir: str | Path, lang: str) -> Callable[[str], str]
 
 
 # 当前语言（模块级状态；set_language 热切换）
+_language_lock = threading.RLock()
 _current_language: str = DEFAULT_LANGUAGE
 
 # 当前翻译函数：所有输出翻译统一经此引用（translated_print 与外部按需取用）
@@ -298,8 +300,12 @@ original_print = builtins.print  # 保存原始 print 函数
 def set_language(lang: str | None) -> str:
     global _current_language, _tr
     effective = _effective_language(lang)
-    _current_language = effective
-    _tr = _build_translator(locale_path, effective)
+    # 先完成目录加载（可能较慢），再在同一把锁内原子替换两个全局，避免并发读到
+    # 「语言码已变、翻译函数仍是旧语言」的中间态（M-17）。
+    translator = _build_translator(locale_path, effective)
+    with _language_lock:
+        _current_language = effective
+        _tr = translator
     return effective
 
 

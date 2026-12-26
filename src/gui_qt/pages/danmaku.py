@@ -251,6 +251,7 @@ class DanmakuPage(QWidget):
         wanted = [all_label, *room_names]
         current = self.filter_combo.currentText()
         if [self.filter_combo.itemText(i) for i in range(self.filter_combo.count())] != wanted:
+            filter_reset = False
             self.filter_combo.blockSignals(True)
             self.filter_combo.clear()
             self.filter_combo.addItems(wanted)
@@ -258,8 +259,12 @@ class DanmakuPage(QWidget):
                 self.filter_combo.setCurrentText(current)
             else:
                 self.filter_combo.setCurrentText(all_label)
+                filter_reset = bool(self._filter)
                 self._filter = ""
             self.filter_combo.blockSignals(False)
+            if current not in wanted and filter_reset:
+                # 筛选条件被回落为全部房间时必须重绘，否则弹幕流仍停留在旧房间过滤结果（L-03）。
+                self._render_stream()
 
     def _render_stream(self) -> None:
         # 全量重绘而非增量追加：弹幕缓冲是 deque 且有上限，

@@ -57,14 +57,17 @@ class TarsInputStream:
 
     # 消费并返回下一个字段头 (type, tag)；tag==15 时再吃一个字节作为扩展 tag。
     def _take_head(self) -> Tuple[int, int]:
+        # 头字节/扩展 tag 同样经 _need 消费：截断帧抛约定 ValueError 而非 IndexError（M-15）。
+        self._need(1)
         b = self._data[self._pos]
-        self._pos += 1
+        self._advance(1)
         typ = b & 0x0F
         tag = (b & 0xF0) >> 4
         if tag == 15:
             # 扩展 tag 同为替换语义（见 _peek_field）
+            self._need(1)
             tag = self._data[self._pos]
-            self._pos += 1
+            self._advance(1)
         return typ, tag
 
     # 按类型 typ 跳过已消费头之后的字段体（容器类型递归跳过其元素）；未知类型抛 ValueError。
@@ -78,6 +81,7 @@ class TarsInputStream:
         elif typ in (INT8, DOUBLE):
             self._advance(8)
         elif typ == STRING1:
+            self._need(1)
             n = self._data[self._pos]
             self._advance(1 + n)
         elif typ == STRING4:
@@ -85,7 +89,10 @@ class TarsInputStream:
             # struct.error——「畸形帧降级为 ValueError」的统一承诺在此未兑现（登记表第 4 处同族）。
             self._need(4)
             n = struct.unpack_from(">i", self._data, self._pos)[0]
-            self._advance(4 + n)
+            # 先推进 4 字节长度域、再按 n 推进正文：负长度由后者的 _need(n) 拒绝（4+n 写法会
+            # 把负 n 混进长度域并绕过负值判定，M-15）。
+            self._advance(4)
+            self._advance(n)
         elif typ == SIMPLE_LIST:
             # 官方 Tars：元素类型头(几乎总是 BYTE tag0) + 长度(自描述整数域，非固定 4 字节)；
             # 本文件所有协议内长度（SIMPLE_LIST/LIST 的 size、字符串与字节串长度）同此语义。
@@ -94,17 +101,17 @@ class TarsInputStream:
             self._advance(n)
         elif typ == LIST:
             n = self.read_int(0)
-            # 每个元素至少占 1 字节，故 size 不可能超过总长度；超出即损坏帧，直接拒绝而不是
+            # 每个元素至少占 1 字节，故 size 不可能超过总长度；负值/超界即损坏帧，直接拒绝而不是
             # 照伪造的 size 空转数十亿次（恶意/损坏帧可拖死解析线程）
-            if n > len(self._data):
+            if n < 0 or n > len(self._data):
                 raise ValueError(f"bad tars list size: {n}")
             for _ in range(n):
                 t2, _ = self._take_head()
                 self._skip(t2)
         elif typ == MAP:
             n = self.read_int(0)
-            # 同理：每个键值对至少占 2 字节
-            if n > len(self._data):
+            # 同理：每个键值对至少占 2 字节；负值同样拒绝
+            if n < 0 or n > len(self._data):
                 raise ValueError(f"bad tars map size: {n}")
             for _ in range(n):
                 t2, _ = self._take_head()
@@ -161,20 +168,24 @@ class TarsInputStream:
         if typ == ZERO_TAG:
             return 0
         if typ == INT1:
+            self._need(1)
             v = struct.unpack_from(">b", self._data, self._pos)[0]
-            self._pos += 1
+            self._advance(1)
             return v
         if typ == INT2:
+            self._need(2)
             v = struct.unpack_from(">h", self._data, self._pos)[0]
-            self._pos += 2
+            self._advance(2)
             return v
         if typ == INT4:
+            self._need(4)
             v = struct.unpack_from(">i", self._data, self._pos)[0]
-            self._pos += 4
+            self._advance(4)
             return v
         if typ == INT8:
+            self._need(8)
             v = struct.unpack_from(">q", self._data, self._pos)[0]
-            self._pos += 8
+            self._advance(8)
             return v
         self._skip(typ)
         return default

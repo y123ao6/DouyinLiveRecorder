@@ -362,11 +362,12 @@ def send_email(
             except smtplib.SMTPException as e:
                 logger.warning(
                     i18n.tr(
-                        "SMTP 服务器不支持 STARTTLS，本次将以明文发送邮箱授权码（存在被窃听风险，"
-                        "建议在配置中改为启用 SSL 加密）: {type_name}",
+                        "SMTP 服务器不支持 STARTTLS，已中止本次发送（拒绝明文传输邮箱授权码，"
+                        "建议在配置中启用 SSL 加密）: {type_name}",
                         type_name=type(e).__name__,
                     )
                 )
+                return {"success": [], "error": receivers}
         assert smtp_obj is not None
         _ = smtp_obj.login(login_email, email_pass)
         _ = smtp_obj.sendmail(sender_email, receivers, message.as_string())

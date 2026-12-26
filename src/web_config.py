@@ -250,6 +250,14 @@ def format_url_line(url: str, quality: str | None = None, name: str | None = Non
 def validate_config_target(section: str, key: str, value: str) -> None:
     # 校验 /api/config 写入目标：值含换行即拒绝（同换行注入防护，避免伪造配置行）
     _reject_newline(f"配置项 [{section}] {key} 的值", value)
+    # web_port 必须是 1..65535 的整数：写入越界值会让下次 uvicorn 启动直接失败、面板再也起不来（M-10）。
+    if section.strip() == "Web" and key.strip().lower() == "web_port":
+        try:
+            port = int(value.strip())
+        except ValueError:
+            raise ValueError(f"配置项 [Web] web_port 必须是整数: {value!r}") from None
+        if not 1 <= port <= 65535:
+            raise ValueError(f"配置项 [Web] web_port 超出有效范围（1-65535）: {port}")
     # MID-N45：再叠一层「出站目标」收口（仅对下表白名单内的 URL 类键生效）。落点选在这里而不是
     # 各端点：它是 config.ini 写侧唯一的校验入口，房间侧的教训（漏调一次即留一条无校验写入口）
     # 在这里同样成立，故把裁决绑进入口而非调用方。
@@ -451,10 +459,31 @@ def _internal_ip_reason(
     return None
 
 
+_DNS_RESOLVE_TIMEOUT_SECONDS = 5.0
+
+
 def _resolve_host_ips(host: str) -> list[str]:
     # DNS 解析 seam：单列成函数便于用例打桩（测试不依赖真实网络，见 tests/test_web_config.py）。
     # 同时查 A/AAAA（family=AF_UNSPEC），任一结果指向内部即整体拒绝。
-    infos = socket.getaddrinfo(host, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
+    # getaddrinfo 自身无超时参数：慢 DNS 会把调用线程钉死并占满 anyio 默认 40 worker，故放守护
+    # 线程限时等待，超时抛 TimeoutError（OSError 子类），由 _host_internal_reason 按无法解析拒绝。
+    resolved: list[list[tuple[Any, ...]]] = []
+    failed: list[Exception] = []
+
+    def _lookup() -> None:
+        try:
+            resolved.append(socket.getaddrinfo(host, None, socket.AF_UNSPEC, socket.SOCK_STREAM))
+        except Exception as exc:
+            failed.append(exc)
+
+    worker = threading.Thread(target=_lookup, name="dlr-dns-resolve", daemon=True)
+    worker.start()
+    worker.join(_DNS_RESOLVE_TIMEOUT_SECONDS)
+    if worker.is_alive():
+        raise TimeoutError(f"DNS 解析超时（{_DNS_RESOLVE_TIMEOUT_SECONDS}s）: {host}")
+    if failed:
+        raise failed[0]
+    infos = resolved[0] if resolved else []
     return [_strip_host_port(cast(str, info[4][0])) for info in infos]
 
 
@@ -543,6 +572,11 @@ def _check_url_target(
     u = raw_url.strip()
     if not u:
         return
+    # 反斜杠在 WHATWG URL 解析里等价于路径分隔符，而 Python urlparse 当普通字符：
+    # 同一串在两端可能落到不同 host（如 `https://127.0.0.1\@example.com/`）。合法 URL
+    # 中的反斜杠本应 percent 编码，写侧直接拒绝，避免校验口径与下游消费端分歧。
+    if "\\" in u:
+        raise ValueError(f"{kind}地址不允许包含反斜杠")
     if "://" in u:
         probe = u
     elif default_scheme:
@@ -878,7 +912,9 @@ def read_web_config(config_file: str | Path) -> dict[str, str | int | bool]:
             result[key] = parse_config_bool(raw, default)
         elif isinstance(default, int):
             try:
-                result[key] = int(raw)
+                parsed_int = int(raw)
+                # 手改配置也可能写出越界端口：读取侧回退默认值，避免把非法值交给 uvicorn（M-10）。
+                result[key] = parsed_int if (key != "web_port" or 1 <= parsed_int <= 65535) else default
             except ValueError, TypeError:
                 result[key] = default
         else:
@@ -1178,6 +1214,8 @@ def _key_line_pattern(key: str) -> re.Pattern[str]:
 # config.ini 写入串行锁：Web 侧「改配置/改语言/密码升级写」、
 # GUI 的 language 写回与引擎的 SSL 平台列表写回均为无锁 read-modify-write，并发交错
 # 会互相覆盖丢写；RLock 可重入保证组合操作（update_or_append_config_line）持锁调用单步函数不自锁。
+# M-11：本锁是 config.ini 写入锁的唯一事实源——main.file_update_lock 直接别名到本对象，
+# utils.update_config / config_io 的缺键补写与 Web/GUI 行级写回因此共用同一把锁、不再互不互斥。
 _config_write_lock = threading.RLock()
 
 

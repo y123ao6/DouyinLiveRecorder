@@ -363,7 +363,7 @@ jobs:
               if m:
                   out.append(f"{m.group(1)}=={m.group(2)}")
           # 取数即随事实源同步：两侧条数必须相等。硬编码下限（旧实现 >=20）会在依赖增删后与事实源
-          # 脱节——本轮实测事实源与 requirements 均为 18 条，守卫却要求 >=20，job 一触发必红，且红的
+          # 脱节——本轮实测事实源与 requirements 均为 17 条，守卫却要求 >=20，job 一触发必红，且红的
           # 是「守卫自己失效」，与真实漏洞不可区分（CODE_REVIEW_2026-10-29 M-08）。
           expected = len(tomllib.load(open("pyproject.toml", "rb"))["project"]["dependencies"])
           assert len(out) == expected, f"下限条数与 pyproject 依赖数不一致（requirements={len(out)}, pyproject={expected}）"
@@ -568,20 +568,26 @@ jobs:
       # Qt 用例在各自模块内 setdefault QT_QPA_PLATFORM=offscreen，无需显示服务器。
       # 全局覆盖率下限由 pyproject [tool.coverage.report] fail_under 强制。
       - name: Run pytest with coverage
-        run: pytest --cov=src --cov-report=term-missing --cov-report=xml
+        run: |
+          set -o pipefail
+          pytest --cov=src --cov-report=term-missing --cov-report=xml | tee .ci-pytest-output.txt
 
       # 「有告警即失败」pytest 侧（与 run_gates 的 stderr 兜底同一形态）：
       # pyproject filterwarnings 已忽略已知第三方告警，理论上 warnings summary 恒为空。
       # 但若有人新增未过滤的告警、或第三方库升级引入新告警，summary 段会出现但 pytest rc 仍为 0
       # （与工具静默跳过源文件、rc 恒 0 同一形态）。
-      # 注：pytest 的 warnings summary 走 stdout（非 stderr），故此处捕获 stdout。
+      # 复用上一轮 pytest 输出文件判定，不再整轮重跑 pytest（避免翻倍耗时与丢失 stderr）。
       - name: Gate pytest warnings summary
         shell: bash
         run: |
           set -euo pipefail
-          out=$(python -m pytest -q 2>/dev/null || true)
-          if printf '%s' "$out" | grep -q "= warnings summary ="; then
-            printf '::error::pytest warnings summary 非空（有告警被吞掉）：\n%s\n' "$out"
+          if [ ! -f .ci-pytest-output.txt ]; then
+            echo "::error::未找到 pytest 输出文件（上一轮 pytest 未成功执行）"
+            exit 1
+          fi
+          if grep -q "= warnings summary =" .ci-pytest-output.txt; then
+            printf '::error::pytest warnings summary 非空（有告警被吞掉）：\n'
+            cat .ci-pytest-output.txt
             exit 1
           fi
           echo "pytest warnings summary 为空"
@@ -817,11 +823,12 @@ jobs:
         env:
           COVERAGE_RCFILE: .coveragerc-concurrency
         run: |
+          set -o pipefail
           python -m pytest \
             tests/test_concurrency_rate_limit.py \
             tests/test_concurrency.py \
             tests/test_async_http_lock.py \
-            --cov=src --cov-report=term-missing:skip-covered
+            --cov=src --cov-report=term-missing:skip-covered | tee .ci-concurrency-output.txt
 
       # 并发测试同样跑 pytest，按同一口径纳入「有告警即失败」——
       # 并发代码的协程/线程告警（如 "coroutine was never awaited"）尤其不应被静默吞掉。
@@ -829,13 +836,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          out=$(python -m pytest -q \
-            tests/test_concurrency_rate_limit.py \
-            tests/test_concurrency.py \
-            tests/test_async_http_lock.py \
-            2>/dev/null || true)
-          if printf '%s' "$out" | grep -q "= warnings summary ="; then
-            printf '::error::并发测试 warnings summary 非空（有告警被吞掉）：\n%s\n' "$out"
+          if [ ! -f .ci-concurrency-output.txt ]; then
+            echo "::error::未找到并发测试输出文件（上一轮 pytest 未成功执行）"
+            exit 1
+          fi
+          if grep -q "= warnings summary =" .ci-concurrency-output.txt; then
+            printf '::error::并发测试 warnings summary 非空（有告警被吞掉）：\n'
+            cat .ci-concurrency-output.txt
             exit 1
           fi
           echo "并发测试 warnings summary 为空"

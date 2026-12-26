@@ -177,7 +177,7 @@ async def get_sec_user_id(
     except Exception as e:
         # e 的 str 内嵌完整 URL（InvalidURL/TooManyRedirects 等可能带 token 参数），
         # 包装前过码——异常文本会进入 logs（多份轮转保留）。
-        raise RuntimeError(f"An error occurred: {utils.mask_credentials(str(e))}") from e
+        raise RuntimeError(f"An error occurred: {utils.mask_credentials(str(e))}") from None
 
 
 def is_user_homepage_url(url: str) -> bool:
@@ -348,7 +348,7 @@ async def get_unique_id(url: str, proxy_addr: str | None = None, headers: dict[s
         raise e
     except Exception as e:
         # L-07：同 get_sec_user_id——异常文本过码后再包装
-        raise RuntimeError(f"An error occurred: {utils.mask_credentials(str(e))}") from e
+        raise RuntimeError(f"An error occurred: {utils.mask_credentials(str(e))}") from None
 
 
 if __name__ == "__main__":

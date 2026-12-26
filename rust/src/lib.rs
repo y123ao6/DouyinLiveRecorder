@@ -5,7 +5,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use regex::Regex;
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use unicode_normalization::UnicodeNormalization;
 
 // ---------------- 常量:与 Python 侧逐字对齐 ----------------
@@ -527,20 +527,25 @@ fn contains_url(string: &str) -> bool {
 
 // rstr 编译缓存:rstr 是模块级常量(main.py 全库单一取值),但 Regex::new 每次编译 ~20µs,
 // 不缓存会让 clean_name 相对 Python 原体回退一个量级(Python re 自带模式缓存)。
-// 按原串缓存编译产物;键集合在生产中恒为 1,Box::leak 的泄漏面有界。
-static RSTR_RE_CACHE: OnceLock<Mutex<HashMap<String, &'static Regex>>> = OnceLock::new();
+// 按原串缓存编译产物;公开 PyO3 函数可收到任意 rstr,故用有界缓存 + Arc 替代 Box::leak,
+// 防外部调用传入大量不同模式导致进程级只增不减的内存泄漏（L-02）。
+static RSTR_RE_CACHE: OnceLock<Mutex<HashMap<String, Arc<Regex>>>> = OnceLock::new();
+const RSTR_RE_CACHE_MAX_ENTRIES: usize = 16;
 
-fn rstr_re(rstr: &str) -> PyResult<&'static Regex> {
+fn rstr_re(rstr: &str) -> PyResult<Arc<Regex>> {
     let cache = RSTR_RE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = cache.lock().expect("rstr 缓存锁中毒");
     if let Some(re) = guard.get(rstr) {
-        return Ok(re);
+        return Ok(Arc::clone(re));
     }
     let body = translate_char_class(rstr)?;
-    let re: &'static Regex = Box::leak(Box::new(
+    let re = Arc::new(
         Regex::new(&body).map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("rstr 翻译失败: {e}")))?,
-    ));
-    guard.insert(rstr.to_string(), re);
+    );
+    if guard.len() >= RSTR_RE_CACHE_MAX_ENTRIES {
+        guard.clear();
+    }
+    guard.insert(rstr.to_string(), Arc::clone(&re));
     Ok(re)
 }
 
@@ -552,7 +557,7 @@ fn clean_name(input_text: &str, rstr: &str, clean_emoji: bool) -> PyResult<Strin
     let rstr_re = rstr_re(rstr)?;
 
     // 步骤顺序与 Python 逐条对齐,不得调换(截断/strip 的先后影响结果)
-    let mut cleaned: String = rstr_re.replace_all(input_text.trim(), "_").into_owned();
+    let mut cleaned: String = rstr_re.replace_all(input_text.trim_matches(py_isspace), "_").into_owned();
     cleaned = cleaned.trim_matches('_').to_string();
     cleaned = control_re().replace_all(&cleaned, "_").into_owned();
     cleaned = cleaned.trim_matches('_').to_string();
