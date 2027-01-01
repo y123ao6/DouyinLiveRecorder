@@ -95,6 +95,7 @@ import httpx
 from loguru import logger
 
 from src import get_danmaku_collector, spider, stream, utils
+from src.cdn_host_pin import pin_available_cdn_host
 from src.config_io import (
     _safe_float,
     _safe_int,
@@ -3865,6 +3866,26 @@ def _build_ffmpeg_input_args(
     return command
 
 
+# 快手源站按客户端 TLS 指纹做风控且 CDN 按 DNS 地区调度：录制前用与录制同源的输入参数实测
+# 1 秒拉流，把可用 IPv4 节点固定到 /etc/hosts（域名不变，SNI、证书校验与录制命令都不受影响）。
+# 仅快手直播且直连时启用；走代理时由代理侧解析域名，/etc/hosts 固定不生效且可能误导探测。
+def _pin_kuaishou_cdn_host(
+    platform: str,
+    real_url: str,
+    user_agent: str,
+    tuning: dict[str, str],
+    headers: dict[str, str] | None,
+    tls_verify: bool,
+    proxy_address: str | None,
+) -> str:
+    if platform != "快手直播" or proxy_address:
+        return real_url
+    # 探测只取 1 秒流：rw_timeout 从录制档（15s/50s）压到 6s，坏节点不会把录制线程挂满
+    probe_tuning = {**tuning, "rw_timeout": "6000000"}
+    probe_cmd = _build_ffmpeg_input_args(real_url, user_agent, probe_tuning, headers=headers, tls_verify=tls_verify)
+    return pin_available_cdn_host(real_url, probe_cmd)
+
+
 # 五条保存类型分支共用的「起一次 ffmpeg 录制」执行骨架（原为五份复制粘贴）。
 # 返回 (started, comment_end)：
 #   started=False —— ffmpeg 未启动（OSError），调用方不应置 record_finished；
@@ -4318,6 +4339,15 @@ def start_record(
                             is_overseas = _host_in_platform_list(record_url, OVERSEAS_PLATFORM_HOST)
                             tuning = _ffmpeg_network_tuning(is_overseas)
                             headers = get_record_headers(platform, record_url, cookies=platform_cookie)
+                            real_url = _pin_kuaishou_cdn_host(
+                                platform,
+                                real_url,
+                                user_agent,
+                                tuning,
+                                headers,
+                                _http_config.get_effective_ssl_verify(platform),
+                                proxy_address,
+                            )
                             ffmpeg_command = _build_ffmpeg_input_args(
                                 real_url,
                                 user_agent,

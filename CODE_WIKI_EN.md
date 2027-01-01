@@ -210,7 +210,7 @@ DouyinLiveRecorder/
 │   ├── ffmpeg_linux_download.py · ffmpeg_proc.py · video_postprocess.py
 │   ├── notify.py · recorder_status.py · config_io.py · config_bool.py · config_read.py
 │   ├── cookie_cache.py · log_archive.py · startup_cleanup.py
-│   ├── http_config.py · async_http.py · sync_http.py
+│   ├── http_config.py · async_http.py · sync_http.py · cdn_host_pin.py
 │   ├── web_api.py · web_models.py · web_config.py · web_tray.py
 │   ├── ui_theme.py · ui_scale.py · ui_i18n.py · ui_fonts.py · ui_icons.py
 │   ├── gui_qt/                          # app · main_window · theme · widgets · tray · settings_dialog

@@ -239,6 +239,7 @@ DouyinLiveRecorder/
 │   ├── ffmpeg_proc.py                   # FFmpeg 进程注册/注销/终止/清理（抽离自 main.py）
 │   ├── video_postprocess.py             # 视频后处理：分段/转码/字幕（抽离自 main.py）
 │   ├── stream_select.py                 # 流地址选择/校验/画质码/抖音限速（抽离自 main.py）
+│   ├── cdn_host_pin.py                  # 快手源站 CDN 节点探测与 /etc/hosts 固定（上游 973e5c4 适配）
 │   ├── notify.py                        # 推送/脚本/成功失败计数/并发调节（抽离自 main.py）
 │   ├── scheduler.py                     # 并发调度中枢（自适应容量 + 按平台熔断 + 可运行时调容信号量）
 │   ├── recorder_status.py               # 录制状态快照与展示（抽离自 main.py）

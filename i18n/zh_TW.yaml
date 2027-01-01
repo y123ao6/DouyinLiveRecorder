@@ -1025,3 +1025,8 @@
 "自定义图标加载失败，回落到默认图标: {path}": "自訂圖示載入失敗，回落到預設圖示: {path}"
 "写入图标文件失败: {name} -> {target} - {type_name}: {err}": "寫入圖示檔案失敗: {name} -> {target} - {type_name}: {err}"
 "读取图标文件失败: {name} - {type_name}: {err}": "讀取圖示檔案失敗: {name} - {type_name}: {err}"
+"写入 /etc/hosts 失败（{err}），跳过快手 CDN 节点固定: {host}": "寫入 /etc/hosts 失敗（{err}），跳過快手 CDN 節點固定: {host}"
+"快手直播源域名 {host} 已固定到可用 CDN 节点 {candidate}": "快手直播源域名 {host} 已固定到可用 CDN 節點 {candidate}"
+"快手直播源域名 {host} 的节点 {candidate} 实测拉流不可用，尝试下一个": "快手直播源域名 {host} 的節點 {candidate} 實測拉流不可用，嘗試下一個"
+"快手直播源域名 {host} 的候选节点均不可用，恢复默认 DNS 解析": "快手直播源域名 {host} 的候選節點均不可用，恢復預設 DNS 解析"
+"快手直播源 CDN 节点探测异常（{type_name}: {e}），沿用原 URL: {host}": "快手直播源 CDN 節點探測異常（{type_name}: {e}），沿用原 URL: {host}"

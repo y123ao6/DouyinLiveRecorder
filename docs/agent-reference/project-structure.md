@@ -36,6 +36,7 @@
 │   ├── spider.py        # 平台爬虫/流地址解析
 │   ├── stream.py        # 流录制逻辑
 │   ├── stream_select.py # 选源与流地址可达性校验（探针/节流/退避）
+│   ├── cdn_host_pin.py  # 快手源站 CDN 节点探测与 /etc/hosts 固定（POSIX 直连启用）
 │   ├── scheduler.py     # 并发调度中枢（自适应容量 + 按平台熔断）
 │   ├── startup_cleanup.py # 启动期陈旧字节码缓存回收（白名单根 + 内容哈希哨兵）
 │   ├── notify.py        # 错误/成功计数与消息推送接线

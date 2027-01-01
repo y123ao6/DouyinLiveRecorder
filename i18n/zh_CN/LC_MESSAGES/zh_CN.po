@@ -3000,3 +3000,18 @@ msgstr "写入图标文件失败: {name} -> {target} - {type_name}: {err}"
 
 msgid "读取图标文件失败: {name} - {type_name}: {err}"
 msgstr "读取图标文件失败: {name} - {type_name}: {err}"
+
+msgid "写入 /etc/hosts 失败（{err}），跳过快手 CDN 节点固定: {host}"
+msgstr "写入 /etc/hosts 失败（{err}），跳过快手 CDN 节点固定: {host}"
+
+msgid "快手直播源域名 {host} 已固定到可用 CDN 节点 {candidate}"
+msgstr "快手直播源域名 {host} 已固定到可用 CDN 节点 {candidate}"
+
+msgid "快手直播源域名 {host} 的节点 {candidate} 实测拉流不可用，尝试下一个"
+msgstr "快手直播源域名 {host} 的节点 {candidate} 实测拉流不可用，尝试下一个"
+
+msgid "快手直播源域名 {host} 的候选节点均不可用，恢复默认 DNS 解析"
+msgstr "快手直播源域名 {host} 的候选节点均不可用，恢复默认 DNS 解析"
+
+msgid "快手直播源 CDN 节点探测异常（{type_name}: {e}），沿用原 URL: {host}"
+msgstr "快手直播源 CDN 节点探测异常（{type_name}: {e}），沿用原 URL: {host}"

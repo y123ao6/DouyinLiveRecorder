@@ -911,5 +911,10 @@
   "已导入并应用图标: {name}": "Imported and applied icon: {name}",
   "自定义图标加载失败，回落到默认图标: {path}": "Failed to load the custom icon, falling back to the default icon: {path}",
   "写入图标文件失败: {name} -> {target} - {type_name}: {err}": "Failed to write the icon file: {name} -> {target} - {type_name}: {err}",
-  "读取图标文件失败: {name} - {type_name}: {err}": "Failed to read the icon file: {name} - {type_name}: {err}"
+  "读取图标文件失败: {name} - {type_name}: {err}": "Failed to read the icon file: {name} - {type_name}: {err}",
+  "写入 /etc/hosts 失败（{err}），跳过快手 CDN 节点固定: {host}": "Failed to write /etc/hosts ({err}), skipping Kuaishou CDN node pinning: {host}",
+  "快手直播源域名 {host} 已固定到可用 CDN 节点 {candidate}": "Pinned Kuaishou live source host {host} to available CDN node {candidate}",
+  "快手直播源域名 {host} 的节点 {candidate} 实测拉流不可用，尝试下一个": "Kuaishou live source host {host}: node {candidate} failed the live pull probe, trying next",
+  "快手直播源域名 {host} 的候选节点均不可用，恢复默认 DNS 解析": "Kuaishou live source host {host}: all candidate nodes failed, restored default DNS resolution",
+  "快手直播源 CDN 节点探测异常（{type_name}: {e}），沿用原 URL: {host}": "Kuaishou live source CDN node probe failed ({type_name}: {e}); keeping the original URL: {host}"
 }

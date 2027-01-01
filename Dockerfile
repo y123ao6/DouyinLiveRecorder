@@ -142,6 +142,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
+# 部分直播源 CDN（如快手 tx-origin.pull.yximgs.com）同时有 A/AAAA 记录且 IPv6 记录优先：
+# 无 IPv6 出口的容器里 ffmpeg 先连 IPv6、超时后直接失败（返回码 146）且不会自动回退 IPv4。
+# 在 glibc 的 gai.conf 中提升 IPv4 映射地址（::ffff:0:0/96）优先级，使解析结果 IPv4 优先；
+# URL 与 TLS SNI 仍保持原域名（源站按域名做指纹风控，不能用 IP 直连改写）。
+# 与上游 totootao 的 Dockerfile 修复（e7ed462）同口径。
+RUN printf 'precedence ::ffff:0:0/96 100\n' >> /etc/gai.conf
+
 # 运行阶段的 Qt 系统库：只在 INSTALL_GUI=true 时装。slim-bookworm 默认没有 libEGL/libGL/glib/
 # fontconfig/xkbcommon/xcb 等 QtWidgets 链接依赖，缺任一项 `import PySide6.QtWidgets` 即失败——
 # 「装 PySide6」与「装 Qt 库」是同一个开关的两半，必须同条件、同批改（ARG 不跨阶段，本阶段须
