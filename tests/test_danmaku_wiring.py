@@ -122,6 +122,7 @@ def test_wiring_starts_collector_with_platform_and_args(main_mod: Any, monkeypat
         segment_seconds=1800.0,
         room_name="主播名",
         write_srt=True,
+        jsonl_path=None,
     )
     collector = factory.return_value
     assert collector.start.call_count == 1
@@ -154,6 +155,7 @@ def test_monitor_only_mode_skips_srt(main_mod: Any, monkeypatch: pytest.MonkeyPa
         segment_seconds=None,
         room_name="主播名",
         write_srt=False,
+        jsonl_path=None,
     )
 
 

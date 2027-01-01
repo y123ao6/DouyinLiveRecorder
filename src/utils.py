@@ -599,6 +599,23 @@ def _tolerant_ini_parser() -> configparser.ConfigParser:
     return tolerant_config_parser()
 
 
+# 读取用户可手编的文本配置（config.ini / URL_config.ini），自动识别编码。
+# 来源：上游 zltelaii/DouyinLiveRecorder@feature/douyin-danmaku 1ff8618 的 utils.read_text_auto。
+# 场景：用户拿记事本「另存为」很可能存成 ANSI/GBK，固定按 utf-8(-sig) 读会在启动阶段直接
+# UnicodeDecodeError 崩掉（主循环配置读取与 URL_config 轮询都暴露在此路径上）；
+# 依次尝试常见中文环境编码，全部失败再退 errors="ignore"——宁可个别字符乱码也不让进程起不来。
+def read_text_auto(file_path: str | Path) -> str:
+    for encoding in ("utf-8-sig", "utf-8", "gbk", "gb18030"):
+        try:
+            with open(file_path, "r", encoding=encoding) as f:
+                return f.read()
+        except UnicodeDecodeError:
+            continue
+    # 最后兜底：忽略无法解码的字节，宁可少几个字符也不要起不来
+    with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+        return f.read()
+
+
 def read_ini_value(file_path: str | Path, section: str, key: str) -> str | None:
     # 按**文件路径**读取 ini 配置项，每次调用重新解析文件、不写回、缺键返回 None。
     # 关闭插值：值中的裸 %（如 cookie、时间格式）不应触发 InterpolationSyntaxError；解析器经

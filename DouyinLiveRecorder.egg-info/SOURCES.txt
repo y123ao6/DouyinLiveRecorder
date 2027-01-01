@@ -22,7 +22,9 @@ src/config_bool.py
 src/config_io.py
 src/config_read.py
 src/cookie_cache.py
+src/danmaku_burn.py
 src/danmaku_monitor.py
+src/danmaku_subtitle.py
 src/ffmpeg_install.py
 src/ffmpeg_linux_download.py
 src/ffmpeg_master_download.py
@@ -118,9 +120,11 @@ tests/test_config_io_readonly.py
 tests/test_config_io_update_file.py
 tests/test_config_read.py
 tests/test_cookie_cache.py
+tests/test_danmaku_burn.py
 tests/test_danmaku_monitor.py
 tests/test_danmaku_offloop.py
 tests/test_danmaku_platform_strip.py
+tests/test_danmaku_subtitle.py
 tests/test_danmaku_wiring.py
 tests/test_decorator_contract.py
 tests/test_differential_rust_core.py

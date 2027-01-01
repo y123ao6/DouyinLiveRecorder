@@ -927,5 +927,22 @@
   "(EBADF：连接被对端重置，多为 CDN 断流)": "(EBADF: connection reset by peer — usually a CDN stream interruption)",
   "(ffmpeg 常规错误，详见上方 ffmpeg 输出)": "(general ffmpeg error; see the ffmpeg output above for details)",
   "(命令行参数错误)": "(command-line argument error)",
-  "(ffmpeg 初始化失败/被中断)": "(ffmpeg initialization failed or was interrupted)"
+  "(ffmpeg 初始化失败/被中断)": "(ffmpeg initialization failed or was interrupted)",
+  "按 {w}x{h} 重排弹幕失败，沿用原字幕: {e}": "Failed to re-layout danmaku at {w}x{h}, keeping the original subtitles: {e}",
+  "弹幕 ASS 渲染失败: {e}": "Failed to render danmaku ASS: {e}",
+  "本次没有抓到任何弹幕，跳过烧录: {ass_path}": "No danmaku captured this time, skipping burn-in: {ass_path}",
+  "弹幕烧录产物已存在，跳过: {out_path}": "Burned output already exists, skipping: {out_path}",
+  "正在把弹幕烧进画面 -> {out_path}": "Burning danmaku into the video -> {out_path}",
+  "弹幕已烧录: {out_path}": "Danmaku burned in: {out_path}",
+  "弹幕烧录失败: {e}\nffmpeg 输出尾部:\n{tail}": "Danmaku burn-in failed: {e}\nffmpeg output tail:/n{tail}",
+  "弹幕烧录出现未知错误: {e}": "Unknown error during danmaku burn-in: {e}",
+  "没有找到待处理的分段视频: {directory}": "No segment videos found to process: {directory}",
+  "第 {index}/{total} 段已有烧录产物，跳过": "Segment {index}/{total} already has a burned output, skipping",
+  "第 {index}/{total} 段：命中 {kept} 条弹幕，准备烧录": "Segment {index}/{total}: {kept} danmaku matched, ready to burn",
+  "发现未烧录的历史录制，开始补烧: {ass_path}": "Found a historical recording without burn-in, re-burning now: {ass_path}",
+  "补烧 {ass_path} 失败: {e}": "Re-burn failed for {ass_path}: {e}",
+  "弹幕录制已开启（多平台采集走 collector 体系）": "Danmaku recording is on (multi-platform capture via the collector system)",
+  "弹幕 jsonl 无可渲染记录，本次只保留文件不烧录字幕": "No renderable records in the danmaku jsonl; keeping the file without burning subtitles",
+  "[弹幕采集]弹幕 jsonl 初始化失败(烧录将跳过,采集继续): {e}": "[danmaku] jsonl init failed (burn-in will be skipped, capture continues): {e}",
+  "[弹幕采集]jsonl 写入失败(烧录内容将缺失): {type_name}: {e}（本窗口累计失败 {count} 条）": "[danmaku] jsonl write failed (burned content will be missing): {type_name}: {e} ({count} failures in this window)"
 }

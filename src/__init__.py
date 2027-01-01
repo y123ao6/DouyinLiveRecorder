@@ -80,6 +80,8 @@ def get_danmaku_collector(
     only_fans: Optional[bool] = None,
     room_name: Optional[str] = None,
     write_srt: bool = True,
+    # 弹幕烧录链的 jsonl 落盘路径：None=不落盘。烧录开关语义由调用方决定，工厂只透传。
+    jsonl_path: Optional[str] = None,
 ) -> Optional["DanmakuCollector"]:
     from src.collector import DanmakuCollector
 
@@ -97,4 +99,5 @@ def get_danmaku_collector(
         room_name=room_name,
         platform_name=platform,
         write_srt=write_srt,
+        jsonl_path=jsonl_path,
     )

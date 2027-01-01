@@ -46,6 +46,21 @@ def _hermetic_danmaku_hub(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(dm, "_hub", dm.DanmakuMonitorHub(log_path=None))
 
 
+@pytest.fixture(scope="session")
+def _runtime_events_root(tmp_path_factory: pytest.TempPathFactory) -> str:
+    # 运行时事件默认落盘根目录：会话级临时目录即可，避免每个用例创建一份空目录。
+    return str(tmp_path_factory.mktemp("runtime_events"))
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_runtime_events(monkeypatch: pytest.MonkeyPatch, _runtime_events_root: str) -> None:
+    # 运行时事件是旁路观测：main/notify 的状态迁移测试会触发写入，重定向到临时目录，
+    # 避免污染仓库 logs/ 或跨用例累积；专项用例可再 monkeypatch 到各自 tmp_path。
+    import src.runtime_events as runtime_events
+
+    monkeypatch.setattr(runtime_events, "script_path", _runtime_events_root)
+
+
 @pytest.fixture(autouse=True)
 def _clean_credential_caches() -> Generator[None]:
     # 凭据缓存进程级隔离：cookie_cache 的 _cookie_cache/_generic_cache 与 spider/ttwid 的

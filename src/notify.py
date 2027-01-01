@@ -13,6 +13,7 @@ import i18n
 import main
 from msg_push import bark, dingtalk, ntfy, pushplus, send_email, tg_bot, xizhi
 from src import utils
+from src.runtime_events import emit_runtime_event
 from src.video_postprocess import get_startup_info
 
 # 通知与录制状态钩子（独立模块）
@@ -312,15 +313,21 @@ def adjust_max_request() -> None:
 # 监控计数不再在此增量扣减：monitoring 恒等于持续监控列表长度（见 mark_recording_started 与
 # main.py 的每轮对账），被注释的房间由对账按配置状态摘除，避免两套口径互相漂移。
 def clear_record_info(record_name: str, record_url: str) -> None:
+    removed_monitor = False
     with main.record_state_lock:
         main.recording.discard(record_name)
         # 清理录制时间记录，防止长期运行内存无界增长
         main.recording_time_list.pop(record_name, None)
         if record_url in main.url_comments and record_url in main.running_list:
             main.running_list.remove(record_url)
+            removed_monitor = True
             main.color_obj.print_colored(
                 i18n.tr("[{record_name}]已经从录制列表中移除\n", record_name=record_name), main.color_obj.YELLOW
             )
+    # 运行时事件写入放锁外：文件 IO 不占用 record_state_lock；仅真正因注释/移除从运行列表摘除时
+    # 发 room_monitoring_stopped（与上游 clear_monitor_info 的触发点同口径）。
+    if removed_monitor:
+        emit_runtime_event("room_monitoring_stopped", url=utils.mask_credentials(record_url))
 
 
 # 房间线程退出时从运行列表移除 record_url（幂等：已被 clear_record_info 移除时为无操作）。

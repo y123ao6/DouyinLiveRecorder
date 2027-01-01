@@ -3048,3 +3048,53 @@ msgstr "(命令行参数错误)"
 msgid "(ffmpeg 初始化失败/被中断)"
 msgstr "(ffmpeg 初始化失败/被中断)"
 
+msgid "按 {w}x{h} 重排弹幕失败，沿用原字幕: {e}"
+msgstr "按 {w}x{h} 重排弹幕失败，沿用原字幕: {e}"
+
+msgid "弹幕 ASS 渲染失败: {e}"
+msgstr "弹幕 ASS 渲染失败: {e}"
+
+msgid "本次没有抓到任何弹幕，跳过烧录: {ass_path}"
+msgstr "本次没有抓到任何弹幕，跳过烧录: {ass_path}"
+
+msgid "弹幕烧录产物已存在，跳过: {out_path}"
+msgstr "弹幕烧录产物已存在，跳过: {out_path}"
+
+msgid "正在把弹幕烧进画面 -> {out_path}"
+msgstr "正在把弹幕烧进画面 -> {out_path}"
+
+msgid "弹幕已烧录: {out_path}"
+msgstr "弹幕已烧录: {out_path}"
+
+msgid "弹幕烧录失败: {e}\nffmpeg 输出尾部:\n{tail}"
+msgstr "弹幕烧录失败: {e}\nffmpeg 输出尾部:\n{tail}"
+
+msgid "弹幕烧录出现未知错误: {e}"
+msgstr "弹幕烧录出现未知错误: {e}"
+
+msgid "没有找到待处理的分段视频: {directory}"
+msgstr "没有找到待处理的分段视频: {directory}"
+
+msgid "第 {index}/{total} 段已有烧录产物，跳过"
+msgstr "第 {index}/{total} 段已有烧录产物，跳过"
+
+msgid "第 {index}/{total} 段：命中 {kept} 条弹幕，准备烧录"
+msgstr "第 {index}/{total} 段：命中 {kept} 条弹幕，准备烧录"
+
+msgid "发现未烧录的历史录制，开始补烧: {ass_path}"
+msgstr "发现未烧录的历史录制，开始补烧: {ass_path}"
+
+msgid "补烧 {ass_path} 失败: {e}"
+msgstr "补烧 {ass_path} 失败: {e}"
+
+msgid "弹幕录制已开启（多平台采集走 collector 体系）"
+msgstr "弹幕录制已开启（多平台采集走 collector 体系）"
+
+msgid "弹幕 jsonl 无可渲染记录，本次只保留文件不烧录字幕"
+msgstr "弹幕 jsonl 无可渲染记录，本次只保留文件不烧录字幕"
+
+msgid "[弹幕采集]弹幕 jsonl 初始化失败(烧录将跳过,采集继续): {e}"
+msgstr "[弹幕采集]弹幕 jsonl 初始化失败(烧录将跳过,采集继续): {e}"
+
+msgid "[弹幕采集]jsonl 写入失败(烧录内容将缺失): {type_name}: {e}（本窗口累计失败 {count} 条）"
+msgstr "[弹幕采集]jsonl 写入失败(烧录内容将缺失): {type_name}: {e}（本窗口累计失败 {count} 条）"

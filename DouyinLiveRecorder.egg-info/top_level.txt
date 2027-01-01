@@ -7,7 +7,9 @@ config_bool
 config_io
 config_read
 cookie_cache
+danmaku_burn
 danmaku_monitor
+danmaku_subtitle
 ffmpeg_install
 ffmpeg_linux_download
 ffmpeg_master_download

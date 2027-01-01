@@ -36,6 +36,7 @@ import pytest
 from loguru import logger
 
 import src.collector as collector_module
+from src.base import DanmakuMessage, DanmakuMessageType
 from src.collector import DanmakuCollector
 from src.danmaku_monitor import DanmakuMonitorHub
 
@@ -204,7 +205,7 @@ def test_monitor_hub_and_writer_thread_survive_full_queue(tmp_path: Path, monkey
 
     collector._started = True
     collector._thread = None
-    collector._srt_queue.put(("u", "m", 0.0))
+    collector._srt_queue.put(("u", "m", 0.0, None))
     collector._srt_writer = cast(Any, _NeverExit())
 
     started = time.monotonic()
@@ -246,8 +247,8 @@ def test_srt_writer_drains_pending_items_before_exit(tmp_path: Path) -> None:
     assert srt is not None
     srt.start(now=0.0)
     written: list[tuple[str, str]] = []
-    collector._srt_queue.put(("u1", "m1", 0.1))
-    collector._srt_queue.put(("u2", "m2", 0.2))
+    collector._srt_queue.put(("u1", "m1", 0.1, None))
+    collector._srt_queue.put(("u2", "m2", 0.2, None))
     collector._srt_stop.set()
 
     def _slow_write(user_name: str, message: str, now: float | None = None) -> None:
@@ -543,3 +544,69 @@ def test_room_closed_reported_once_across_stop_and_on_close(tmp_path: Path) -> N
     ]
     assert len(closed_b) == 1, f"意外掉线时序下 room_closed 双投未去重: {closed_b}"
     assert closed_b[0].get("reason") == "连接已关闭", f"首投 reason 被后续路径覆盖: {closed_b}"
+
+
+# ---- 弹幕 jsonl 落盘（烧录链数据源，2027-01-01 上游移植追加） ----
+# 不变量：① CHAT/SUPER_CHAT 落盘、ONLINE 不落（在线人数对字幕无价值且高频）；
+# ② stop() 之后 jsonl 完整可读（写线程先 join 再关句柄，烧录链读到的一定是完整文件）；
+# ③ jsonl-only（write_srt=False 但 jsonl_path 有值）时写线程照常起、落盘照常工作；
+# ④ jsonl 打开失败只放弃 jsonl，采集与 SRT 不受影响（旁路容错口径）。
+def _make_jsonl_collector(tmp_path: Path, write_srt: bool) -> DanmakuCollector:
+    return DanmakuCollector(
+        danmaku_cls=cast(Any, _FinallyChainDanmaku),
+        danmaku_args={},
+        base_filename=str(tmp_path / "video"),
+        segment_seconds=None,
+        room_name="房间A",
+        platform_name="抖音直播",
+        write_srt=write_srt,
+        monitor=DanmakuMonitorHub(log_path=None),
+        jsonl_path=str(tmp_path / "video.danmaku.jsonl"),
+    )
+
+
+def test_jsonl_written_for_chat_and_superchat_not_online(tmp_path: Path) -> None:
+    collector = _make_jsonl_collector(tmp_path, write_srt=True)
+    collector.start()
+    collector._on_message(DanmakuMessage(DanmakuMessageType.CHAT, "用户A", "你好"))
+    collector._on_message(DanmakuMessage(DanmakuMessageType.SUPER_CHAT, "用户B", "SC 内容"))
+    collector._on_message(DanmakuMessage(DanmakuMessageType.ONLINE, "", "233"))
+    collector.stop(timeout=5)
+    lines = [
+        json.loads(line)
+        for line in (tmp_path / "video.danmaku.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    types = [rec["type"] for rec in lines]
+    assert "chat" in types and "superChat" in types and "online" not in types, f"jsonl 类型过滤失效: {types}"
+    for rec in lines:
+        # offset 与 ts 由落盘侧补齐：烧录渲染按 offset 排时间轴，缺字段会堆在 0 秒
+        assert rec["offset"] >= 0.0 and rec["ts"] > 0
+        assert rec["user"] == {"chat": "用户A", "superChat": "用户B"}[rec["type"]]
+
+
+def test_jsonl_complete_after_stop_in_jsonl_only_mode(tmp_path: Path) -> None:
+    # write_srt=False（仅监控）+ jsonl 落盘的组合：写线程为 jsonl 而起，stop 后文件完整
+    collector = _make_jsonl_collector(tmp_path, write_srt=False)
+    collector.start()
+    for i in range(5):
+        collector._on_message(DanmakuMessage(DanmakuMessageType.CHAT, "用户A", f"消息{i}"))
+    collector.stop(timeout=5)
+    assert not (tmp_path / "video.srt").exists(), "write_srt=False 不应产出 SRT"
+    lines = (tmp_path / "video.danmaku.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len([line for line in lines if line.strip()]) == 5
+
+
+def test_jsonl_open_failure_does_not_break_collection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # jsonl 打开失败（磁盘满/目录被删）只放弃 jsonl：采集与 SRT 照常，烧录该场跳过
+    collector = _make_jsonl_collector(tmp_path, write_srt=True)
+
+    def _exploding_start(self: Any, now: float | None = None) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(collector_module._JsonlWriter, "start", _exploding_start)
+    collector.start()
+    collector._on_message(DanmakuMessage(DanmakuMessageType.CHAT, "用户A", "你好"))
+    collector.stop(timeout=5)
+    assert collector._jsonl is None, "jsonl 打开失败后应置 None 放弃落盘"
+    assert (tmp_path / "video.srt").exists(), "jsonl 失败不应影响 SRT 落盘"

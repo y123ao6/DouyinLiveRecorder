@@ -2,6 +2,9 @@
 #
 # - 在独立线程里跑 asyncio event loop，驱动平台 DanmakuBase 客户端；
 # - 收到 DanmakuMessage 后记时间戳，推给 SrtWriter 写盘（write_srt=False 时跳过）；
+# - jsonl_path 非 None 时把可渲染消息落成 <base>.danmaku.jsonl（弹幕烧录链的数据源，
+#   见 src/danmaku_subtitle.py 与 main.py 的烧录分支；格式对齐上游
+#   zltelaii/DouyinLiveRecorder@feature/douyin-danmaku 的 .danmaku.jsonl）；
 # - 全部类型消息与连接状态上报弹幕监控枢纽（DanmakuMonitorHub），供 GUI/Web 监控；
 # - 对外只暴露同步的 start() / stop()，与 ffmpeg 子进程同起同停。
 #
@@ -10,6 +13,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import queue
 import threading
 import time
@@ -37,6 +41,62 @@ _DANMAKU_TEXT_LIMIT = 2000
 # 弹幕客户端 stop() 的等待上限（秒）：SDK 因半开连接挂住时若无限等待，
 # 关闭协程里的 loop.stop() 永不执行，采集线程永久驻留（join 超时后线程与 SRT 句柄双泄漏）。
 _SHUTDOWN_TIMEOUT_SECONDS = 5.0
+
+
+# 弹幕烧录链的 jsonl 落盘器：每条一行 JSON，追加写入，字段与上游 .danmaku.jsonl 对齐
+# （ts/type/user/content/offset，渲染层 src/danmaku_subtitle.py 按这些字段出字幕）。
+# 与 SrtWriter 的差异：无分片、无节流重试——写失败直接抛给写线程的聚合告警窗口处理，
+# 关闭语义只保证 close() 后不再写（终态由调用方 stop() 顺序保证：先 join 写线程再 close）。
+class _JsonlWriter:
+    def __init__(self, path: str) -> None:
+        self._path = path
+        self._lock = threading.Lock()
+        self._fp: Optional[Any] = None
+        self._closed = False
+        self._t0: Optional[float] = None
+        self.count = 0
+
+    # 锚定时间轴基准（monotonic）：offset = 采集时刻 - 该基准，与 SrtWriter 的 T0 同一刻取值，
+    # 保证 jsonl 时间轴与 SRT/视频起点严格一致（各自 time.monotonic() 会差毫秒级，字幕无感知，
+    # 但两处同刻取值成本为零，就不留偏差）。
+    def start(self, now: Optional[float] = None) -> None:
+        with self._lock:
+            if self._closed or self._fp is not None:
+                return
+            self._t0 = now if now is not None else time.monotonic()
+            try:
+                self._fp = open(self._path, "a", encoding="utf-8")
+            except OSError:
+                # 打开失败置回 None：写线程每条都走 write_record 的异常路径太浪费，
+                # 由调用方在 start 处捕获告警后放弃 jsonl（采集与 SRT 不受影响）。
+                self._fp = None
+                raise
+
+    def offset_of(self, now: float) -> float:
+        t0 = self._t0
+        if t0 is None:
+            return 0.0
+        return round(max(now - t0, 0.0), 3)
+
+    # 写一条记录并立即 flush：烧录链依赖「采集结束 = jsonl 完整可读」，不攒缓冲。
+    def write_record(self, record: dict) -> None:
+        with self._lock:
+            if self._closed or self._fp is None:
+                return
+            self._fp.write(json.dumps(record, ensure_ascii=False) + "\n")
+            self._fp.flush()
+            self.count += 1
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            if self._fp is not None:
+                try:
+                    self._fp.close()
+                except OSError:
+                    pass
+                self._fp = None
+
 
 # stop() 等待「已发布但尚未 running」的 loop 进入 running 的上限（秒）。
 # 该窗口位于 _run 发布 self._loop 之后、进入 run_until_complete 之前（正在构造平台弹幕客户端：
@@ -73,6 +133,10 @@ class DanmakuCollector:
         platform_name: Optional[str] = None,
         write_srt: bool = True,
         monitor: Optional[DanmakuMonitorHub] = None,
+        # 弹幕烧录链的 jsonl 落盘路径（<base>.danmaku.jsonl）：None 表示不落盘。
+        # 与 write_srt 独立传参——落 jsonl 是烧录的前提，而烧录开关由调用方（main.py）
+        # 按配置决定，collector 不关心两开关的组合语义。
+        jsonl_path: Optional[str] = None,
     ) -> None:
         self._danmaku_cls = danmaku_cls
         self._danmaku_args = danmaku_args
@@ -80,6 +144,9 @@ class DanmakuCollector:
         self._srt: Optional[SrtWriter] = (
             SrtWriter(base_filename=base_filename, segment_seconds=segment_seconds) if write_srt else None
         )
+        # jsonl 落盘器在 start() 里才创建：打开失败只放弃 jsonl、不影响采集与 SRT
+        self._jsonl_path = jsonl_path
+        self._jsonl: Optional[_JsonlWriter] = None
         self._only_fans = only_fans
         # 监控显示名：房间名 / 平台名缺省时都回退弹幕类名。类名经 getattr 兜底并缓存到
         # self._cls_name——Mock 型测试替身可能没有 __name__，行内重复访问会在 start() 与日志处
@@ -115,9 +182,14 @@ class DanmakuCollector:
         # ws_recv → 心跳掉线 / 对端断连误判。故把 (user, msg, now) 推入队列，由独立守护线程取出写盘。
         # 队列必须有界 + 满即计数丢弃：慢盘 / 网络盘 / 杀毒扫描 / 磁盘满时「写盘极快」的假设不成立，
         # 无界堆积会直致 OOM。
+        # [jsonl] 队列元素扩为 4 元组，第 4 项是烧录链的 jsonl 记录（None=本条不落 jsonl）：
+        # jsonl 与 SRT 共用同一条写线程——两者都要「写盘不阻塞事件循环」的同一容错口径，
+        # 且天然串行互不交错，不再多养一个线程。
         # sentinel = None 通知消费者退出；stop() 在 srt.close() 之前先发 sentinel 并 join 线程，
         # 确保「队列清空 → srt.close 兜底刷尾」的顺序。
-        self._srt_queue: "queue.Queue[Optional[tuple[str, str, float]]]" = queue.Queue(maxsize=_SRT_QUEUE_MAXSIZE)
+        self._srt_queue: "queue.Queue[Optional[tuple[str, str, float, Optional[dict]]]]" = queue.Queue(
+            maxsize=_SRT_QUEUE_MAXSIZE
+        )
         self._srt_dropped = 0  # 因队列满被丢弃的弹幕条数（丢弃必须可观测，见下）
         self._srt_writer: Optional[threading.Thread] = None
         # sentinel 投不进去（队列被慢盘填满）时的替代退出通道——写线程的
@@ -147,9 +219,23 @@ class DanmakuCollector:
         self._started = True
         # 弹幕时间轴锚定到启动时刻(≈ffmpeg 录像起点)并立即创建 SRT 文件:
         # 否则以首条弹幕为 T0,弹幕与视频时间轴错位(视频已录 N 秒 SRT 才创建)。
+        # jsonl 与 SRT 共用同一锚点：烧录渲染出的字幕时间轴要与 SRT/视频完全对齐。
+        _timeline_t0 = time.monotonic()
+        if self._jsonl_path:
+            try:
+                self._jsonl = _JsonlWriter(self._jsonl_path)
+                self._jsonl.start(_timeline_t0)
+            except Exception as e:
+                self._jsonl = None
+                logger.warning(
+                    i18n.tr(
+                        "[弹幕采集]弹幕 jsonl 初始化失败(烧录将跳过,采集继续): {e}",
+                        e=utils.mask_credentials(str(e)),
+                    )
+                )
         if self._srt is not None:
             try:
-                self._srt.start()
+                self._srt.start(_timeline_t0)
             except Exception as e:
                 # SRT 初始化失败的异常文本同样内嵌 base_filename 路径（可含主播名）与 OSError 的
                 # strerror，进轮转日志前一律过码。
@@ -159,12 +245,14 @@ class DanmakuCollector:
                         e=utils.mask_credentials(str(e)),
                     )
                 )
-            # 启动 SRT 写盘守护线程：把 (user, msg, now) 从队列取出再写盘，保证 _on_message
-            # 在事件循环里只做 O(1) 入队、不阻塞 ws 接收。线程**先建后 start、start 成功才留引用**：
-            # 赋值紧跟 .start() 时，一旦 start 抛（实测可达形态 RuntimeError: can't start new
-            # thread），_srt_writer 就持有一个永不可 join 的线程对象，stop() 的 join 直接抛错并
-            # 跳过末尾的 srt.close()。
-            # [历史注] 旧写法正是赋值紧跟 .start()。
+        # 启动写盘守护线程：把 (user, msg, now, record) 从队列取出再写盘，保证 _on_message
+        # 在事件循环里只做 O(1) 入队、不阻塞 ws 接收。SRT 与 jsonl 任一存在都要起线程
+        # （jsonl-only 即「只监控不落 SRT 但要烧录」的组合）。线程**先建后 start、start 成功才留引用**：
+        # 赋值紧跟 .start() 时，一旦 start 抛（实测可达形态 RuntimeError: can't start new
+        # thread），_srt_writer 就持有一个永不可 join 的线程对象，stop() 的 join 直接抛错并
+        # 跳过末尾的 srt.close()。
+        # [历史注] 旧写法正是赋值紧跟 .start()。
+        if self._srt is not None or self._jsonl is not None:
             try:
                 writer = threading.Thread(
                     target=self._srt_writer_loop, name=f"srt_writer_{self._cls_name}", daemon=True
@@ -228,6 +316,9 @@ class DanmakuCollector:
         self._started = False
         # 回滚后允许再次 start()->stop()：不复位会让重试后的 stop() 在入口早退、泄漏采集线程/SRT 句柄（M-12）。
         self._stop_called = False
+        # jsonl 句柄随回滚一并关闭：写线程已回收，再写也没有消费者，留着只会泄漏句柄。
+        if self._jsonl is not None:
+            self._jsonl.close()
         if room_registered:
             hub = self._monitor_hub()
             # 首投生效：启动失败回滚后随后的 stop() 不再重复投「采集停止」。
@@ -272,6 +363,8 @@ class DanmakuCollector:
             # 未启动也要尝试关 SRT（空文件）
             if self._srt is not None:
                 self._srt.close()
+            if self._jsonl is not None:
+                self._jsonl.close()
             return
         self._stop_event.set()
         # 反向序握手第 1 半（顺序不可调整）：stop() 先 set(_stop_event)、**再**读 self._loop；对应的
@@ -322,7 +415,8 @@ class DanmakuCollector:
                 )
         # SRT 写线程收尾：sentinel 通知消费者排空队列后退出，join 超时降级为「未排空也关文件」，
         # 避免 srt.close() 之前还有未刷盘的弹幕丢失（保留 flush-on-close 的兜底）。
-        if self._srt_writer is not None and self._srt is not None:
+        # 条件放宽到 jsonl-only：写线程可能只为 jsonl 而起，此时同样要走 sentinel+join 收尾。
+        if self._srt_writer is not None and (self._srt is not None or self._jsonl is not None):
             # 必须非阻塞投递 sentinel：队列有界，而写线程可能正卡在 srt.write() 的阻塞 flush() 上
             # （网络盘掉线 / USB 拔除 / 磁盘满），队列满 + 消费者永不再取 ⇒ 阻塞 put 永不返回，stop()
             # 挂死在录制线程里；main.py 的两条 try 内调用路径此时还在 finally: _rec_sem.release() 之前，
@@ -349,6 +443,9 @@ class DanmakuCollector:
                 )
         if self._srt is not None:
             self._srt.close()
+        # jsonl 在写线程 join 之后才关：保证队列尾部的记录先落盘，烧录链读到的 jsonl 是完整的。
+        if self._jsonl is not None:
+            self._jsonl.close()
 
     # 在采集线程的 loop 中执行：投递一个关闭协程用于停止弹幕客户端并停掉 loop，无返回值。
     def _schedule_stop(self) -> None:
@@ -527,17 +624,20 @@ class DanmakuCollector:
             self._loop = None
             self._start_task = None
 
-    # SRT 写盘线程主体：阻塞从 self._srt_queue 取 (user, msg, now) 并调 srt.write；收到 sentinel
-    # (None) 后退出循环。now 来自事件循环侧（采集时刻），保证时间轴不被写线程调度延迟影响。
-    # srt.write 失败（磁盘满/文件被删）仅记 warning 不退出，与「弹幕失败不影响录制」契约一致。
+    # 写盘线程主体：阻塞从 self._srt_queue 取 (user, msg, now, record) 并分别写 SRT/jsonl；
+    # 收到 sentinel (None) 后退出循环。now 来自事件循环侧（采集时刻），保证时间轴不被写线程
+    # 调度延迟影响。写失败（磁盘满/文件被删）仅记 warning 不退出，与「弹幕失败不影响录制」契约一致。
     def _srt_writer_loop(self) -> None:
         srt = self._srt
-        if srt is None:
+        jsonl = self._jsonl
+        if srt is None and jsonl is None:
             return
         # WD-03：失败告警按时间窗聚合。原实现每条弹幕一条 warning，磁盘满/文件被删时
         # 高热度房间会刷屏并进一步放大 IO 压力，反而掩盖问题。
         _last_warn_at = 0.0
         _fail_since_warn = 0
+        _jsonl_last_warn_at = 0.0
+        _jsonl_fail_since_warn = 0
         while True:
             # get() 改为带超时的有限等待，并在队列为空时检查 _srt_stop。
             # sentinel 仍是主退出通道（保证「先清空队列再关文件」的顺序不变）；_srt_stop 只在
@@ -552,23 +652,43 @@ class DanmakuCollector:
             if item is None:
                 return
 
-            user_name, message, now = item
-            try:
-                srt.write(user_name, message, now=now)
-            except Exception as e:
-                _fail_since_warn += 1
-                _now = time.monotonic()
-                if _now - _last_warn_at >= _SRT_WARN_INTERVAL:
-                    logger.warning(
-                        i18n.tr(
-                            "[弹幕采集]SRT 写入失败(继续采集): {type_name}: {e}（本窗口累计失败 {count} 条）",
-                            type_name=type(e).__name__,
-                            e=e,
-                            count=_fail_since_warn,
+            user_name, message, now, record = item
+            if srt is not None:
+                try:
+                    srt.write(user_name, message, now=now)
+                except Exception as e:
+                    _fail_since_warn += 1
+                    _now = time.monotonic()
+                    if _now - _last_warn_at >= _SRT_WARN_INTERVAL:
+                        logger.warning(
+                            i18n.tr(
+                                "[弹幕采集]SRT 写入失败(继续采集): {type_name}: {e}（本窗口累计失败 {count} 条）",
+                                type_name=type(e).__name__,
+                                e=e,
+                                count=_fail_since_warn,
+                            )
                         )
-                    )
-                    _last_warn_at = _now
-                    _fail_since_warn = 0
+                        _last_warn_at = _now
+                        _fail_since_warn = 0
+            # jsonl 与 SRT 同线程串行写：同一条消息先 SRT 后 jsonl（顺序无语义，只为代码可读）。
+            # 写线程在 stop() 里先被 join 再关 jsonl，烧录链读到的文件必然完整。
+            if record is not None and jsonl is not None:
+                try:
+                    jsonl.write_record(record)
+                except Exception as e:
+                    _jsonl_fail_since_warn += 1
+                    _now = time.monotonic()
+                    if _now - _jsonl_last_warn_at >= _SRT_WARN_INTERVAL:
+                        logger.warning(
+                            i18n.tr(
+                                "[弹幕采集]jsonl 写入失败(烧录内容将缺失): {type_name}: {e}（本窗口累计失败 {count} 条）",
+                                type_name=type(e).__name__,
+                                e=e,
+                                count=_jsonl_fail_since_warn,
+                            )
+                        )
+                        _jsonl_last_warn_at = _now
+                        _jsonl_fail_since_warn = 0
 
     # 收到弹幕回调：全部类型转发监控枢纽；SRT 仅记录 CHAT 且用户名或内容非空的消息。
     def _on_message(self, msg: DanmakuMessage) -> None:
@@ -582,7 +702,27 @@ class DanmakuCollector:
             # 原实现只透传 message，导致枢纽侧 _parse_online("") 恒返回 0——「在线人数」列永远显示
             # 0 且无任何日志线索。这里把 data 一并透传。
             hub.room_message(self._room_name, msg.type.value, user_name, message, data=msg.data)
+        # jsonl 落盘（烧录链数据源）：ONLINE 不落——它的 message 是空串/纯数字的在线人数，
+        # 对字幕渲染毫无价值且高频（每几秒一条），落了只会稀释 jsonl 的分析价值；
+        # 其余类型全量落盘，字幕白名单交给渲染层管（上游同口径：jsonl 全量、白名单管字幕）。
+        # user/message 全空的 CHAT 不落：渲染层 subtitle_text 对空文本本来就会跳过，
+        # 落盘只增加体积（监控枢纽已保留全量流，二次分析走那边）。
+        _record: Optional[dict] = None
+        if self._jsonl is not None and msg.type != DanmakuMessageType.ONLINE:
+            if msg.type == DanmakuMessageType.CHAT and not user_name and not message:
+                _record = None
+            else:
+                _record = {
+                    "ts": round(time.time(), 3),
+                    "type": msg.type.value,
+                    "user": user_name,
+                    "content": message,
+                    "offset": self._jsonl.offset_of(time.monotonic()),
+                }
         if msg.type != DanmakuMessageType.CHAT:
+            # 非 CHAT 也要落 jsonl（superChat/gift 等类型，SRT 面不收但烧录面要收）
+            if _record is not None:
+                self._enqueue_writer_item(user_name, message, time.monotonic(), _record)
             return  # SRT 当前只录普通弹幕
         if not user_name and not message:
             return
@@ -591,23 +731,27 @@ class DanmakuCollector:
         # if self._msg_count == 1:
         #     logger.debug(f"[弹幕采集]{self._danmaku_cls.__name__} 收到第一条弹幕: {msg.user_name}: {msg.message}")
         now = time.monotonic()
-        # 仅监控模式无 SrtWriter、无写线程，_srt_queue 也不消费——写线程只在 _srt is not None 时
-        # 启动，故入队条件必须与之一致。
-        if self._srt is not None:
-            # WD-02：非阻塞入队。队列满说明写盘已明显落后于接收速率（慢盘/磁盘满），此时丢弃最新的
-            # 弹幕并计数——保持内存有界，且丢弃量在下一批告警里可观测。用 put_nowait 而非 put：
-            # 本函数跑在事件循环线程上，阻塞入队会卡住 ws_recv。
-            try:
-                self._srt_queue.put_nowait((user_name, message, now))
-            except queue.Full:
-                self._srt_dropped += 1
-                if self._srt_dropped == 1 or self._srt_dropped % 1000 == 0:
-                    logger.warning(
-                        i18n.tr(
-                            "[弹幕采集]SRT 写入队列已满，正在丢弃弹幕（累计 {count} 条）——请检查磁盘空间与写入性能",
-                            count=self._srt_dropped,
-                        )
+        # 仅监控模式无 SrtWriter、无写线程，_srt_queue 也不消费——写线程只在
+        # _srt/_jsonl 任一存在时启动，故入队条件必须与之一致。
+        if self._srt is not None or self._jsonl is not None:
+            self._enqueue_writer_item(user_name, message, now, _record)
+
+    # WD-02：非阻塞入队。队列满说明写盘已明显落后于接收速率（慢盘/磁盘满），此时丢弃最新的
+    # 弹幕并计数——保持内存有界，且丢弃量在下一批告警里可观测。用 put_nowait 而非 put：
+    # 本函数跑在事件循环线程上，阻塞入队会卡住 ws_recv。SRT 与 jsonl 两种载荷共用同一队列、
+    # 同一份丢弃计数（丢一条 = 两种落盘面同时少一条，分开计数反而让人误以为独立丢失源）。
+    def _enqueue_writer_item(self, user_name: str, message: str, now: float, record: Optional[dict]) -> None:
+        try:
+            self._srt_queue.put_nowait((user_name, message, now, record))
+        except queue.Full:
+            self._srt_dropped += 1
+            if self._srt_dropped == 1 or self._srt_dropped % 1000 == 0:
+                logger.warning(
+                    i18n.tr(
+                        "[弹幕采集]SRT 写入队列已满，正在丢弃弹幕（累计 {count} 条）——请检查磁盘空间与写入性能",
+                        count=self._srt_dropped,
                     )
+                )
 
     # 连接就绪/关闭回调：上报监控枢纽并记一条 debug 日志。
     def _on_ready(self) -> None:

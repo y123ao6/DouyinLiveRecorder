@@ -126,6 +126,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     procps \
     ca-certificates \
+    fonts-wqy-microhei \
+    fontconfig \
     && case "$NODE_MAJOR" in \
          24) setup_url=https://deb.nodesource.com/setup_24.x; setup_sha="$NODESOURCE_SETUP_SHA256_24" ;; \
          26) setup_url=https://deb.nodesource.com/setup_26.x; setup_sha="$NODESOURCE_SETUP_SHA256_26" ;; \
@@ -141,6 +143,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && dpkg-reconfigure -f noninteractive tzdata \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
+
+# 弹幕烧录的中文字体别名：ASS 里按平台写死 WenQuanYi Micro Hei（见 src/danmaku_subtitle.py
+# ass_font_name），镜像内装 fonts-wqy-microhei 保证它存在；下面这份 fontconfig 别名再把
+# Microsoft YaHei 等常见中文名也映射过去，用户自定义字幕字体名时同样能落到真实字体。
+COPY docker/99-danmaku-font.conf /etc/fonts/conf.d/99-danmaku-font.conf
 
 # 部分直播源 CDN（如快手 tx-origin.pull.yximgs.com）同时有 A/AAAA 记录且 IPv6 记录优先：
 # 无 IPv6 出口的容器里 ffmpeg 先连 IPv6、超时后直接失败（返回码 146）且不会自动回退 IPv4。

@@ -102,10 +102,16 @@ def find_duplicate_options(text: str) -> list[tuple[str, str, tuple[int, ...]]]:
 # 读不出内容时**不**在这里告警：文件缺失/不可读/编码错由调用方的解析路径给出结论，本函数的
 # 职责只是「已决定按容错方式读时，顺带说明哪几处被折叠」，两处都报会让同一次故障有两条口径。
 def warn_duplicate_options(config_file: str | Path, encoding: str = TEXT_ENCODING) -> int:
+    # encoding 形参仅为兼容既有调用签名保留，读取实际走 utils.read_text_auto 的编码探测：
+    # 用户把 config.ini 存成 ANSI/GBK 时按 utf-8 读会 UnicodeDecodeError，本函数静默返回 0，
+    # 重复键检测在同一场景下整体失效——与主解析路径的容错口径保持一致。
+    # 延迟导入是硬约束：src/config_read → src/web_config → src/utils 是既有依赖链，
+    # 顶层 import 会成环（对侧 utils._tolerant_ini_parser 同样延迟导入本模块）。
+    from src.utils import read_text_auto
+
     try:
         mtime = os.stat(config_file).st_mtime
-        with open(config_file, encoding=encoding, newline="") as fp:
-            text = fp.read()
+        text = read_text_auto(config_file)
     except OSError, UnicodeDecodeError:
         return 0
     duplicates = find_duplicate_options(text)

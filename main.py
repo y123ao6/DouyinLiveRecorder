@@ -107,6 +107,19 @@ from src.config_io import (
     update_file,
 )
 from src.config_read import tolerant_config_parser, warn_duplicate_options
+
+# 弹幕烧录链（来源 zltelaii/DouyinLiveRecorder@feature/douyin-danmaku 1ff8618 及此前系列提交）：
+# 渲染纯函数在 src/danmaku_subtitle.py，ffprobe/ffmpeg 执行层在 src/danmaku_burn.py
+from src.danmaku_burn import (
+    BurnOptions,
+    _convert_then_burn,
+    ass_matching_video,
+    burn_danmaku_into_video,
+    post_process_segments,
+    probe_video_info,
+    render_ass_for_burn,
+    start_reburn_scan,
+)
 from src.ffmpeg_install import (
     check_ffmpeg,
     ffmpeg_path,
@@ -136,6 +149,7 @@ from src.notify import (
 )
 from src.proxy import ProxyDetector, normalize_no_proxy_env, resolve_environment_proxy
 from src.recorder_status import display_info, get_status
+from src.runtime_events import emit_runtime_event
 from src.scheduler import ConcurrencyScheduler, ResizableSemaphore, host_of
 from src.startup_cleanup import purge_stale_bytecode_caches
 from src.stream_select import (
@@ -279,6 +293,15 @@ enable_danmaku: bool = False  # 是否录制弹幕
 enable_danmaku_monitor: bool = False  # 是否弹幕监控（与弹幕录制解耦：仅监控不落 SRT）
 danmaku_split_time: float = 1800.0  # 弹幕分片时长(秒)
 danmaku_platforms: list[str] = []  # 弹幕录制平台列表
+# 弹幕烧录设置（来源上游 feature/douyin-danmaku；main() 热加载配置时经 global 写回）
+danmaku_burn: bool = False  # 录制完成后自动将弹幕烧录到视频(是/否)
+danmaku_max_lines: int = 4  # 画面上同时最多飘几行
+danmaku_duration: float = 8.0  # 滚动模式=一趟飘完的秒数；固定模式=每条停留秒数
+danmaku_mode: str = "滚动"  # 弹幕显示方式(滚动/固定)
+danmaku_types: list[str] = []  # 参与字幕的消息类型白名单；空列表=渲染层默认(chat,superChat,gift,emoji)
+danmaku_gift_min_diamond: float = 0.0  # 礼物最低钻石数门槛；0=全显示
+danmaku_font_size: int = 40  # 弹幕字号(像素)，按 1080p 画面计
+danmaku_reburn: bool = True  # 启动时自动补烧遗漏的弹幕(是/否)
 
 # ==================== 路径和配置 ====================
 
@@ -800,6 +823,26 @@ CLEAN_URL_HOST_LIST = (
 )
 
 
+# 运行时事件的 ffmpeg 子进程 PID：真实 Popen 恒有整数 pid；测试替身可能未实现该属性，
+# 此时省略 backend_pid 字段而不是让旁路事件影响录制主链路（字段契约见上游 RUNTIME_EVENTS.md）。
+def _runtime_backend_pid(proc: subprocess.Popen[bytes] | None) -> int | None:
+    if proc is None:
+        return None
+    pid: object = getattr(proc, "pid", None)
+    return pid if isinstance(pid, int) else None
+
+
+# 录制停止原因：沿用上游 DLR_4.0.7_e001 的 disabled / disk_space_limit 判据；当前项目新增的
+# Web 停止录制与进程退出信号（exit_recording 非磁盘满分支 / recording_enabled=False）归为
+# stopped，避免误报成磁盘空间限制；completed / backend_error 由各录制收尾分支直接给出。
+def _runtime_stop_reason(record_url: str) -> str:
+    if record_url in url_comments:
+        return "disabled"
+    if disk_limited:
+        return "disk_space_limit"
+    return "stopped"
+
+
 # httpx 流式直下 FLV（不经 ffmpeg）：请求头/cookie/UA 与 ffmpeg 路径同源；
 # record_name/live_url 用于中断判断与状态清理，platform 用于补平台请求头；返回是否下载完成。
 # 失败只清理**零字节**残留：open(..., "wb") 一进入就建文件，非 200 直 return 会留下 0 字节 .flv，
@@ -813,6 +856,24 @@ def direct_download_stream(
     cookies: str | None = None,
 ) -> bool:
     _downloaded = 0
+    recording_started_emitted = False
+    recording_stopped_emitted = False
+
+    def _emit_recording_stopped(reason: str) -> None:
+        # started/stopped 成对且只发一次：未真正拿到 200 流（从未 started）或已发过 stopped 时无操作。
+        nonlocal recording_stopped_emitted
+        if not recording_started_emitted or recording_stopped_emitted:
+            return
+        recording_stopped_emitted = True
+        emit_runtime_event(
+            "recording_stopped",
+            url=utils.mask_credentials(live_url),
+            backend="direct_flv",
+            output_path=save_path,
+            format="FLV",
+            reason=reason,
+        )
+
     try:
         with open(save_path, "wb") as f:
             headers: dict[str, str] = {}
@@ -851,15 +912,25 @@ def direct_download_stream(
                     # 拿到 200 流 = 录制真正开始：URL 移出持续监控列表并停止监控（幂等，见 notify）。
                     # 非 200 在上方已 return，不会走到这里，房间继续留在持续监控列表里。
                     mark_recording_started(live_url)
+                    emit_runtime_event(
+                        "recording_started",
+                        url=utils.mask_credentials(live_url),
+                        backend="direct_flv",
+                        output_path=save_path,
+                        format="FLV",
+                    )
+                    recording_started_emitted = True
 
                     for chunk in response.iter_bytes(chunk_size):
                         if live_url in url_comments or exit_recording or not recording_enabled:
+                            stop_reason = _runtime_stop_reason(live_url)
                             # f-string 直传 print_colored 提取器扫不到（盲区①），先查表后插值才能被目录命中
                             color_obj.print_colored(
                                 i18n.tr("[{record_name}]录制时已被注释或停止录制,下载中断", record_name=record_name),
                                 color_obj.YELLOW,
                             )
                             clear_record_info(record_name, live_url)
+                            _emit_recording_stopped(stop_reason)
                             _downloaded = downloaded
                             return False
 
@@ -879,7 +950,9 @@ def direct_download_stream(
                                 masked_url=utils.mask_credentials(source_url),
                             )
                         )
+                        _emit_recording_stopped("backend_error")
                         return False
+                    _emit_recording_stopped("completed")
                     return True
     except Exception as e:
         logger.error(
@@ -892,6 +965,7 @@ def direct_download_stream(
                 get_error_line=_get_error_line(e),
             )
         )
+        _emit_recording_stopped("backend_error")
         return False
     finally:
         # 录制结束（正常收尾 / 中断 / 异常 / 非 200）一律回到持续监控列表，由主循环重新拉起；
@@ -987,6 +1061,13 @@ def _submit_postprocess(func: Callable[..., Any], path: str, delete_origin: bool
                 e=e,
             )
         )
+
+
+# 提交一个弹幕烧录任务（任意参数形态）。独立 daemon 线程而非 _postprocess_executor：
+# 烧录一场可达数十分钟（每段一次完整重编码），占住转码池会阻塞普通 mp4 转码任务；
+# 上游同形态（threading.Thread(daemon=True)），任务失败也只落日志不影响录制收尾。
+def _submit_danmaku_burn(func: Callable[..., Any], *args: Any) -> None:
+    threading.Thread(target=func, args=args, daemon=True).start()
 
 
 # ffmpeg 退出码的 errno 语义提示：Windows 上拿到的是无符号 32 位值（-22 → 4294967274），
@@ -1168,6 +1249,30 @@ def check_subprocess(
     # 声明在 try 之前，收尾段才能读到；文件名带 uuid 避免同目录多房间并发时互相覆盖。
     _ffmpeg_stderr_path = os.path.join(tempfile.gettempdir(), f"dlr_ffmpeg_{uuid.uuid4().hex[:12]}.log")
     _ffmpeg_stderr_file: Any = None
+    recording_started_emitted = False
+    recording_stopped_emitted = False
+    _normal_exit = False
+
+    def _emit_ffmpeg_stopped(output_path: str, reason: str, return_code: int | None = None) -> None:
+        # started/stopped 成对且只发一次：Popen 失败（从未 started）或已发过 stopped 时无操作。
+        nonlocal recording_stopped_emitted
+        if not recording_started_emitted or recording_stopped_emitted:
+            return
+        recording_stopped_emitted = True
+        event_fields: dict[str, Any] = {
+            "url": utils.mask_credentials(record_url),
+            "backend": "ffmpeg",
+            "output_path": output_path,
+            "format": save_type,
+            "reason": reason,
+        }
+        _backend_pid = _runtime_backend_pid(process)
+        if _backend_pid is not None:
+            event_fields["backend_pid"] = _backend_pid
+        if return_code is not None:
+            event_fields["return_code"] = return_code
+        emit_runtime_event("recording_stopped", **event_fields)
+
     try:
         save_file_path = ffmpeg_command[-1]
         # 产物形状判定一律取自已冻结的命令输出模板，不读模块全局
@@ -1215,6 +1320,17 @@ def check_subprocess(
         # ffmpeg 子进程已起 = 录制真正开始：URL 移出持续监控列表并停止监控（幂等，见 notify）。
         # 此前「等录制槽位 / Popen 失败」都还没开始录制，房间必须继续留在持续监控列表里。
         mark_recording_started(record_url)
+        _started_fields: dict[str, Any] = {
+            "url": utils.mask_credentials(record_url),
+            "backend": "ffmpeg",
+            "output_path": save_file_path,
+            "format": save_type,
+        }
+        _started_pid = _runtime_backend_pid(process)
+        if _started_pid is not None:
+            _started_fields["backend_pid"] = _started_pid
+        emit_runtime_event("recording_started", **_started_fields)
+        recording_started_emitted = True
 
         subs_file_path = save_file_path.rsplit(".", maxsplit=1)[0]
 
@@ -1237,6 +1353,8 @@ def check_subprocess(
                 )
             else:
                 try:
+                    # jsonl 是烧录链的数据源（渲染 ASS 依赖类型/时间戳，SRT 只有纯文本）：
+                    # 烧录开启时随采集落 <base>.danmaku.jsonl；关闭时不落（免空转 IO）。
                     danmaku_collector = get_danmaku_collector(
                         platform=platform,
                         danmaku_args=danmaku_args,
@@ -1244,6 +1362,9 @@ def check_subprocess(
                         segment_seconds=danmaku_split_time if _split_output else None,
                         room_name=record_name,
                         write_srt=enable_danmaku,
+                        jsonl_path=subs_file_path + ".danmaku.jsonl"
+                        if (danmaku_burn and enable_danmaku and "音频" not in save_type)
+                        else None,
                     )
                     if danmaku_collector is not None:
                         danmaku_collector.start()
@@ -1418,6 +1539,12 @@ def check_subprocess(
                 # 而不是像正常结束那样撤销退避（否则坏线路会被反复选中）
                 record_error(host_of(record_url))
                 _discard_ffmpeg_stderr(_ffmpeg_stderr_path)
+                _stall_return_code = process.returncode
+                _emit_ffmpeg_stopped(
+                    save_file_path,
+                    "backend_error",
+                    _stall_return_code if isinstance(_stall_return_code, int) else None,
+                )
                 _converged = True
                 return False
             if _watchdog == "limit":
@@ -1429,6 +1556,7 @@ def check_subprocess(
                 _converged = True
                 break
             if record_url in url_comments or exit_recording or not recording_enabled:
+                stop_reason = _runtime_stop_reason(record_url)
                 # 同上：f-string 直传 print_colored 是提取盲区，改 tr 预格式化
                 color_obj.print_colored(
                     i18n.tr("[{record_name}]录制时已被注释或停止录制,本条线程将会退出", record_name=record_name),
@@ -1458,9 +1586,11 @@ def check_subprocess(
 
                 unregister_ffmpeg_process(process)
                 _discard_ffmpeg_stderr(_ffmpeg_stderr_path)
+                _emit_ffmpeg_stopped(save_file_path, stop_reason)
                 _converged = True
                 return True
             time.sleep(1)
+        _normal_exit = True
     finally:
         # 无论正常结束、提前中断还是异常，都必须归还录制槽位；泄漏累积到上限会让所有后续录制饿死。
         _rec_sem.release()
@@ -1489,6 +1619,15 @@ def check_subprocess(
                 _ = _terminate_ffmpeg_process(process)
             unregister_ffmpeg_process(process)
             clear_record_info(record_name, record_url)
+        # 异常路径兜底：已发出 recording_started 但未走到任何显式收尾分支（如弹幕/字幕线程启动抛错），
+        # 补发 backend_error 保证外部消费者不会看到永远不结束的录制会话。
+        if recording_started_emitted and not recording_stopped_emitted and not _normal_exit:
+            _fallback_rc = process.returncode if process is not None else None
+            _emit_ffmpeg_stopped(
+                ffmpeg_command[-1] if ffmpeg_command else "",
+                "backend_error",
+                _fallback_rc if isinstance(_fallback_rc, int) else None,
+            )
 
     # 显式收窄供静态检查（Popen 抛错时异常已向上传播，不会落到本行之后）。
     # 类型必须写成字符串：测试把 main.subprocess 换成 SimpleNamespace 替身，裸下标会抛 TypeError。
@@ -1535,6 +1674,7 @@ def check_subprocess(
                 )
             )
             record_error(host_of(record_url))
+            _emit_ffmpeg_stopped(save_file_path, "backend_error", return_code)
             # 先收尾后 return：否则进程注册表只增不清、recording 留下幽灵条目。
             # 函数末尾的同样动作对已清空的集合是幂等的。
             with record_state_lock:
@@ -1543,24 +1683,74 @@ def check_subprocess(
             unregister_ffmpeg_process(proc)
             _discard_ffmpeg_stderr(_ffmpeg_stderr_path)
             return False
+        _emit_ffmpeg_stopped(save_file_path, "completed", return_code)
+        # 弹幕烧录挂接（来源上游 feature/douyin-danmaku 系列）：collector 已在 finally 单点停止
+        # （jsonl 句柄已关，文件完整可读），此处渲染 ASS 并按产物形态挂烧录线程。
+        # 音频场次无画面可烧，直接跳过（与上游 want_burn 的 '音频' 排除同口径）。
+        _burn_ass_path: str | None = None
+        _burn_opts: BurnOptions | None = None
+        if danmaku_burn and enable_danmaku and "音频" not in save_type:
+            _burn_opts = BurnOptions(
+                max_lines=danmaku_max_lines,
+                duration=danmaku_duration,
+                mode=danmaku_mode,
+                types=tuple(danmaku_types) if danmaku_types else None,
+                gift_min_diamond=danmaku_gift_min_diamond,
+                font_size=danmaku_font_size,
+                os_type=os_type,
+            )
+            _burn_ass_path, _burn_written = render_ass_for_burn(subs_file_path, _burn_opts)
+            if _burn_ass_path is None and _burn_written == 0:
+                # jsonl 存在但无可渲染记录（如白名单全过滤）给一条线索；jsonl 不存在 =
+                # 抓到 0 条或采集未落 jsonl，属正常形态，不刷日志
+                if os.path.exists(subs_file_path + ".danmaku.jsonl"):
+                    logger.info(i18n.tr("弹幕 jsonl 无可渲染记录，本次只保留文件不烧录字幕"))
         if converts_to_mp4 and save_type == "TS":
             if _split_output:
-                # 按「前缀 + _<数字序号>.<ext>」精确匹配，不递归扫描目录：否则历史 .srt / 已转好的
-                # .mp4 会被误送 ffmpeg，每条都触发超时挂死。序号用 _SEG_INDEX_RE、枚举走 _segment_files
-                # （glob 会把方括号当字符类，主播名含 `[` 时恒返回空）。
-                # None（目录不可读）按「本轮无可转文件」处理，静默跳过而非丢掉整条成功收尾链路。
-                _ts_segments = _segment_files(save_file_path)
-                if _ts_segments is None:
-                    logger.warning(
-                        i18n.tr(
-                            "分段目录不可读，跳过转换: {directory}",
-                            directory=utils.mask_credentials(os.path.dirname(save_file_path)),
-                        )
+                if _burn_ass_path is not None and _burn_opts is not None:
+                    # TS+分段+烧录：串行「逐段转码+逐段烧」——偏移累加依赖前段实际时长，
+                    # 不能沿用下方「每段独立并行转码」形态（见 post_process_segments 注释）
+                    _submit_danmaku_burn(
+                        post_process_segments,
+                        save_file_path,
+                        delete_origin_file,
+                        _burn_ass_path,
+                        _burn_opts,
+                        True,
                     )
-                for ts_path in _ts_segments or ():
-                    _submit_postprocess(converts_mp4, str(ts_path), delete_origin_file, record_name)
+                else:
+                    # 按「前缀 + _<数字序号>.<ext>」精确匹配，不递归扫描目录：否则历史 .srt / 已转好的
+                    # .mp4 会被误送 ffmpeg，每条都触发超时挂死。序号用 _SEG_INDEX_RE、枚举走 _segment_files
+                    # （glob 会把方括号当字符类，主播名含 `[` 时恒返回空）。
+                    # None（目录不可读）按「本轮无可转文件」处理，静默跳过而非丢掉整条成功收尾链路。
+                    _ts_segments = _segment_files(save_file_path)
+                    if _ts_segments is None:
+                        logger.warning(
+                            i18n.tr(
+                                "分段目录不可读，跳过转换: {directory}",
+                                directory=utils.mask_credentials(os.path.dirname(save_file_path)),
+                            )
+                        )
+                    for ts_path in _ts_segments or ():
+                        _submit_postprocess(converts_mp4, str(ts_path), delete_origin_file, record_name)
+            elif _burn_ass_path is not None and _burn_opts is not None:
+                # TS 整文件+烧录：转码完成后按分辨率重排再烧（串行，烧录输入是转码产物）
+                _submit_danmaku_burn(_convert_then_burn, save_file_path, delete_origin_file, _burn_ass_path, _burn_opts)
             else:
                 _submit_postprocess(converts_mp4, save_file_path, delete_origin_file, record_name)
+        elif _burn_ass_path is not None and _burn_opts is not None and _split_output:
+            # 非 TS 直录（mp4/flv/mkv）+分段：片段本身就是成品，跳过转码逐段烧（need_convert=False）
+            _submit_danmaku_burn(
+                post_process_segments,
+                save_file_path,
+                False,
+                _burn_ass_path,
+                _burn_opts,
+                False,
+            )
+        elif _burn_ass_path is not None and _burn_opts is not None:
+            # 非 TS 直录+非分段：烧录直接作用于录制产物
+            _submit_danmaku_burn(burn_danmaku_into_video, save_file_path, _burn_ass_path, _burn_opts)
         print(i18n.tr("\n{record_name} {stop_time} 直播录制完成\n", record_name=record_name, stop_time=stop_time))
 
         if script_command:
@@ -1606,6 +1796,7 @@ def check_subprocess(
             )
 
     else:
+        _emit_ffmpeg_stopped(save_file_path, "backend_error", return_code)
         # 退出码先归一化并附 errno 语义，便于区分容器/参数错配与网络/路径问题。
         # 用 tr 预格式化后整体传给 print_colored：f-string 直传时 i18n 提取器扫不到。
         color_obj.print_colored(
@@ -4006,6 +4197,7 @@ def start_record(
     # 日志关联字段在线程入口即绑定：首轮解析前 record_name 为空，但退出/注释/解析失败等日志
     # 已经产生，先用「序号N」占位，解析出主播名后再升级（原因见 src/logger.py::ROOM_FIELD）。
     set_room_context(f"序号{count_variable}")
+    monitoring_started_emitted = False
     while True:
         # 两者都置于外层 try 之前：最外层 except/finally 都要引用，放 try 内会在首语句抛错时
         # 未绑定。record_host 是熔断 key；空串在 record_error 中视为 falsy，只计全局预算。
@@ -4080,6 +4272,14 @@ def start_record(
                     )
                     clear_record_info(record_name, record_url)
                     return
+                # 工作线程开始监测该房间时只发一次（同一次 start_record 调用内的多轮探测不重复）。
+                if not monitoring_started_emitted:
+                    emit_runtime_event(
+                        "room_monitoring_started",
+                        url=utils.mask_credentials(record_url),
+                        quality=record_quality_zh,
+                    )
+                    monitoring_started_emitted = True
                 # 熔断预检：该 host 连续失败达阈值时跳过本轮探测并退避，把并发槽让给其他平台。
                 if scheduler is not None and not scheduler.allow(record_host):
                     _backoff = scheduler.backoff_seconds(record_host)
@@ -4228,6 +4428,13 @@ def start_record(
                         else:
                             # 在打印点直接 tr 插值：提取器只认「首参为常量/f-string」，变量引用扫不到
                             print(i18n.tr("\r{record_name} 正在直播中...", record_name=record_name))
+                            emit_runtime_event(
+                                "room_live",
+                                url=utils.mask_credentials(record_url),
+                                platform=platform,
+                                anchor=anchor_name,
+                                quality=record_quality_zh,
+                            )
 
                             if live_status_push and not start_pushed:
                                 if begin_show_push:
@@ -4794,6 +5001,18 @@ def start_record(
 
                 # 逐秒递减等待，三信号（URL 被注释 / 退出标志 / 停止录制）任一命中即打断，
                 # 立即回到循环顶；只查 recording_enabled 会让线程耗完整个周期才响应。
+                if x > 0 and record_url not in url_comments and not exit_recording and recording_enabled:
+                    emit_runtime_event(
+                        "room_waiting",
+                        url=utils.mask_credentials(record_url),
+                        platform=platform,
+                        anchor=anchor_name,
+                        quality=record_quality_zh,
+                        retry_after=x,
+                        next_check=(
+                            datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=x)
+                        ).isoformat(),
+                    )
                 _stop_signal = False
                 while x:
                     if record_url in url_comments or exit_recording or not recording_enabled:
@@ -4897,7 +5116,7 @@ t3.start()
 config: configparser.RawConfigParser = tolerant_config_parser()
 
 
-config.read(config_file, encoding=text_encoding)
+config.read_string(utils.read_text_auto(config_file))
 
 # 重复键点名：容错解析器会把重复项折叠成最后一次取值（strict 解析器则会抛
 # DuplicateOptionError，曾有「import 即崩」事故），必须把折叠位置说出来，否则无从归因。
@@ -4914,8 +5133,7 @@ def _hot_reload_config() -> bool:
     fresh = tolerant_config_parser()
     try:
         with file_update_lock:
-            with open(config_file, "r", encoding=text_encoding) as fp:
-                fresh.read_file(fp)
+            fresh.read_string(utils.read_text_auto(config_file))
             if not fresh.sections():
                 return False
             config = fresh
@@ -5299,6 +5517,13 @@ def main(non_interactive: bool = False) -> None:
     _count_source = 0
     _room_seq_in_use: dict[int, threading.Thread] = {}
 
+    # 初始化已足以进入录制主循环：发出 runtime_started（version 与 runtime_pid 供外部关联进程）。
+    emit_runtime_event(
+        "runtime_started",
+        version=version,
+        runtime_pid=os.getpid(),
+    )
+
     while True:
         try:
             if not os.path.isfile(config_file):
@@ -5321,8 +5546,7 @@ def main(non_interactive: bool = False) -> None:
                 # 写入方（update_file/delete_line、Web 面板、录制线程改名回写）持同一把锁做
                 # 整文件重写，无锁读到重写中段会拿到截断内容，把一半房间误判成空配置。
                 with file_update_lock:
-                    with open(url_config_file, "r", encoding=text_encoding, errors="ignore") as file:
-                        ini_URL_content = file.read().strip()
+                    ini_URL_content = utils.read_text_auto(url_config_file).strip()
 
             if not ini_URL_content.strip():
                 if non_interactive:
@@ -5449,6 +5673,47 @@ def main(non_interactive: bool = False) -> None:
             if danmaku_platforms_str
             else []
         )
+        # 弹幕烧录配置（来源上游 feature/douyin-danmaku 系列）。类型白名单空列表语义：
+        # 传 None 让渲染层用内置默认（chat,superChat,gift,emoji），用户填了就按填的过滤。
+        danmaku_burn = read_config_bool(config, "录制设置", "录制完成后自动将弹幕烧录到视频(是/否)", False)
+        danmaku_max_lines_str = read_config_value(config, "录制设置", "弹幕最多同时显示行数", "4")
+        danmaku_max_lines = _safe_int(danmaku_max_lines_str, 4)
+        danmaku_max_lines = max(1, danmaku_max_lines)
+        danmaku_duration = max(
+            1.0, _safe_float(read_config_value(config, "录制设置", "弹幕单条显示时长(秒)", "8"), 8.0)
+        )
+        danmaku_mode_str = read_config_value(config, "录制设置", "弹幕显示方式(滚动/固定)", "滚动")
+        danmaku_mode = "固定" if "固定" in str(danmaku_mode_str) else "滚动"
+        danmaku_types_str = read_config_value(
+            config, "录制设置", "弹幕字幕包含的消息类型(逗号分隔)", "chat,superChat,gift,emoji"
+        )
+        danmaku_types = (
+            [t.strip().lower() for t in str(danmaku_types_str).replace("，", ",").split(",") if t.strip()]
+            if danmaku_types_str
+            else []
+        )
+        danmaku_gift_min_diamond = max(
+            0.0, _safe_float(read_config_value(config, "录制设置", "弹幕礼物最低钻石数", "0"), 0.0)
+        )
+        danmaku_font_size = max(12, _safe_int(read_config_value(config, "录制设置", "弹幕字号(像素)", "40"), 40))
+        danmaku_reburn = read_config_bool(config, "录制设置", "启动时自动补烧遗漏的弹幕(是/否)", True)
+        if enable_danmaku:
+            logger.info(i18n.tr("弹幕录制已开启（多平台采集走 collector 体系）"))
+        if enable_danmaku and danmaku_burn and danmaku_reburn:
+            # 补烧扫描放后台：中断过的场次（重启/断电）在下次启动时自动续上
+            start_reburn_scan(
+                video_save_path or default_path,
+                BurnOptions(
+                    max_lines=danmaku_max_lines,
+                    duration=danmaku_duration,
+                    mode=danmaku_mode,
+                    types=tuple(danmaku_types) if danmaku_types else None,
+                    gift_min_diamond=danmaku_gift_min_diamond,
+                    font_size=danmaku_font_size,
+                    os_type=os_type,
+                ),
+                lambda: exit_recording,
+            )
         enable_proxy_platform_list = (
             enable_proxy_platform.replace("，", ",").split(",") if enable_proxy_platform else None
         )
