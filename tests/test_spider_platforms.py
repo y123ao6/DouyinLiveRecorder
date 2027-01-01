@@ -210,7 +210,7 @@ class TestMid40BuvidInvalidation:
 
 class TestMid41DouyinAppOrigin:
     # 本用例是「codec 标注来源」的行为锁：stale(pull_data,h264) 与 fresh(pull_datas,h265) 故意
-    # 不同源，任何退回从 pull_data 取值的改法都会让 &codec= 断言变红（-c copy 安全性判据）。
+    # 不同源，任何退回从 pull_data 取值的改法都会让 codec 断言变红（-c copy 安全性判据）。
     async def test_origin_candidate_and_codec_from_pull_datas(self) -> None:
         fresh = {
             "sdk_params": json.dumps({"VCodec": "h265"}),
@@ -253,9 +253,26 @@ class TestMid41DouyinAppOrigin:
         stream_url = cast(dict[str, object], result["stream_url"])
         flv_map = cast(dict[str, object], stream_url["flv_pull_url"])
         hls_map = cast(dict[str, object], stream_url["hls_pull_url_map"])
-        # codec=h265 标注必须来自 pull_datas 的 VCodec（决定 _is_h265 与 -c copy 安全性）
-        assert flv_map["ORIGIN"] == "https://p/orig.flv&codec=h265"
-        assert hls_map["ORIGIN"] == "https://p/orig.m3u8&codec=h265"
+        # codec=h265 标注必须来自 pull_datas 的 VCodec（决定 _is_h265 与 -c copy 安全性）；
+        # M-08：原地址无 query 时须用 ? 分隔（硬编码 & 会把 codec 拼进 path）
+        assert flv_map["ORIGIN"] == "https://p/orig.flv?codec=h265"
+        assert hls_map["ORIGIN"] == "https://p/orig.m3u8?codec=h265"
+
+    def test_origin_codec_separator_and_empty_codec(self) -> None:
+        # M-08 回归锁：已有 query 用 & 追加且做 URL 编码；codec 为空时不得拼出裸 codec=
+        section: dict[str, object] = {}
+        sp._inject_origin_urls(
+            section,
+            {"sdk_params": json.dumps({"VCodec": "h265"}), "hls": "https://p/a.m3u8?x=1", "flv": "https://p/a.flv?x=1"},
+        )
+        assert cast(dict[str, object], section["flv_pull_url"])["ORIGIN"] == "https://p/a.flv?x=1&codec=h265"
+        assert cast(dict[str, object], section["hls_pull_url_map"])["ORIGIN"] == "https://p/a.m3u8?x=1&codec=h265"
+        empty_section: dict[str, object] = {}
+        sp._inject_origin_urls(
+            empty_section,
+            {"sdk_params": json.dumps({"VCodec": ""}), "hls": "https://p/b.m3u8", "flv": "https://p/b.flv"},
+        )
+        assert cast(dict[str, object], empty_section["flv_pull_url"])["ORIGIN"] == "https://p/b.flv"
 
 
 # ── ：花椒 encode 与消费字段自洽 + 判空 ────────────────────────────────────

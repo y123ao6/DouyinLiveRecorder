@@ -403,7 +403,8 @@ class _ProbeResponse:
         self.status_code = status_code
         self.headers = headers
         self.text = text
-        # M-35：重定向后的最终落地 URL，供相对变体/分片解析与同域 Cookie 判定使用
+        # M-35：重定向后的最终落地 URL，只用于相对变体/分片解析（urljoin 基址）；
+        # Cookie 同域判定仍以原始 playlist_url 为基准，避免跨域跳转后把原 Cookie 带给新域。
         self.url = url
 
 
@@ -748,7 +749,7 @@ def _probe_hls_segment(
             sub = _bounded_probe_get(
                 client,
                 variant_url,
-                _headers_for_derived_hop(media_url, variant_url, headers),
+                _headers_for_derived_hop(playlist_url, variant_url, headers),
             )
             if sub.status_code != 200:
                 return True  # 子列表取不到——保守，不下分片结论
@@ -775,7 +776,7 @@ def _probe_hls_segment(
             )
             # 与变体派生跳同判据：安全闸拒绝判候选失败，抛内部异常以脱离 last_resort 放行。
             raise _DerivedHopRejected(seg_url, "媒体分片地址形态不合规/指向内网")
-        seg_headers = _headers_for_derived_hop(media_url, seg_url, headers)
+        seg_headers = _headers_for_derived_hop(playlist_url, seg_url, headers)
     except _DerivedHopRejected:
         # 安全拒绝必须先于通用兜底上抛：下面的 except Exception 会把它当「探测异常」并按
         # 「列表可达」处理（return True），正是本条要消灭的形态。

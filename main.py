@@ -1399,8 +1399,7 @@ def check_subprocess(
             # 守护循环每 1s 轮询一次，看门狗与「注释/停止」检查同轮进行
             _watchdog = _watchdog_hit()
             if _watchdog == "stall":
-                # 本分支自带终止与注销，标记已收敛以免 finally 二次处理
-                _converged = True
+                # 本分支自带终止与注销，收尾全部跑完后才置 _converged，保证中途抛错时 finally 仍兜底
                 if danmaku_collector is not None:
                     try:
                         danmaku_collector.stop()
@@ -1419,14 +1418,15 @@ def check_subprocess(
                 # 而不是像正常结束那样撤销退避（否则坏线路会被反复选中）
                 record_error(host_of(record_url))
                 _discard_ffmpeg_stderr(_ffmpeg_stderr_path)
+                _converged = True
                 return False
             if _watchdog == "limit":
                 # 结束守护循环但不返回：终止 ffmpeg 后落到与 rc==0 相同的收尾链路。
                 # 弹幕采集器交给循环外那一次 stop()，整个周期只停一次。
-                _converged = True
                 _ = terminate_ffmpeg_process(process)
                 unregister_ffmpeg_process(process)
                 _reached_record_limit = True
+                _converged = True
                 break
             if record_url in url_comments or exit_recording or not recording_enabled:
                 # 同上：f-string 直传 print_colored 是提取盲区，改 tr 预格式化
@@ -1434,8 +1434,7 @@ def check_subprocess(
                     i18n.tr("[{record_name}]录制时已被注释或停止录制,本条线程将会退出", record_name=record_name),
                     color_obj.YELLOW,
                 )
-                # 本分支自行 clear_record_info + terminate + unregister，标记已收敛以免 finally 二次处理
-                _converged = True
+                # 本分支自行 clear_record_info + terminate + unregister，收尾全部跑完后才置 _converged
                 clear_record_info(record_name, record_url)
 
                 # 提前停止：先停弹幕采集器，确保最后一批写入被 flush（再终止 ffmpeg）
@@ -1459,6 +1458,7 @@ def check_subprocess(
 
                 unregister_ffmpeg_process(process)
                 _discard_ffmpeg_stderr(_ffmpeg_stderr_path)
+                _converged = True
                 return True
             time.sleep(1)
     finally:
@@ -1482,9 +1482,9 @@ def check_subprocess(
         # Popen 之后仍有未包装的抛错点（弹幕/字幕线程 start() 的 RuntimeError 在 80+ 房间时可达）。
         # 异常路径必须与早退路径同样收敛：终止 + 注销 + 清录制状态；否则孤儿 ffmpeg 不进守护循环，
         # 用户点停止/注释都杀不到它，注册表只增不清、recording 留下幽灵条目。
-        # M-29：不能用 _converged 屏蔽兜底清理——各分支在 stop()/terminate 前就置 _converged，
-        # 中途抛错会跳过全部资源回收；terminate/unregister/clear 本身按幂等设计，统一兜底。
-        if process is not None:
+        # M-29：各早退分支改为「终止 + 注销 + 清状态都跑完后」才置 _converged，中途抛错时标志仍为
+        # False，这里的兜底清理会接上；已收敛分支则跳过，避免 terminate/unregister 二次执行。
+        if process is not None and not _converged:
             if process.poll() is None:
                 _ = _terminate_ffmpeg_process(process)
             unregister_ffmpeg_process(process)

@@ -112,15 +112,20 @@ def _setup_common(
     return successes, failures, marks
 
 
-def test_check_subprocess_success_records_success_sample(main_mod: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_check_subprocess_success_records_success_sample(
+    main_mod: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     # rc==0（流正常结束）＝平台健康：按房间 host 记一次成功样本
     main = main_mod
     successes, failures, _marks = _setup_common(monkeypatch, main, 0)
+    # M-30：rc==0 但产物不存在/过小按失败处理，故先落一个超过 _MIN_VALID_RECORD_BYTES 的输出文件
+    out = tmp_path / "dvr_probe_out.ts"
+    out.write_bytes(b"\x00" * main._MIN_VALID_RECORD_BYTES)
 
     result = main.check_subprocess(
         "主播名",
         "https://www.huya.com/16028551",
-        ["ffmpeg", "-i", "http://hs.hls.huya.com/src/x.m3u8", _OUT_TS],
+        ["ffmpeg", "-i", "http://hs.hls.huya.com/src/x.m3u8", str(out)],
         "TS",
         None,
         platform="虎牙直播",

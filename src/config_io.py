@@ -279,9 +279,20 @@ def read_config_value(
         # DuplicateSectionError。
         with main.file_update_lock:
             try:
+                # 探针解析器复用 configparser 自己的键名校验：write() 对含分隔符（= / :）或节头
+                # 形态的键名抛 InvalidWriteError，历史键「最大同时录制数(0=不限制)」即此类。
+                # 校验失败走下方 warning 降级，坏键既不落盘也不滞留解析器。
+                _probe = config_parser.__class__()
+                _probe.add_section(section)
+                _probe.set(section, option, "0")
+                _probe.write(io.StringIO())
                 from src import web_config
 
-                _ = web_config.update_or_append_config_line(main.config_file, section, option, str(default_value))
+                if not web_config.update_or_append_config_line(main.config_file, section, option, str(default_value)):
+                    # 行级补写内部按 best-effort 吞掉写失败并返回 False；补一条与原子写同口径的告警，
+                    # 否则缺键补写失败在日志里完全无痕。
+                    logger.warning(i18n.tr("原子写失败（已保留原文件）: {file_path}", file_path=main.config_file))
+                    return str(default_value)
                 if section not in config_parser.sections():
                     config_parser.add_section(section)
                 config_parser.set(section, option, str(default_value))

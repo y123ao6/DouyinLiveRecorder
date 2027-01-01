@@ -332,10 +332,12 @@ class TestBilibiliSubTierFolding:
 
 
 class _Resp:
-    def __init__(self, status_code: int, text: str = "") -> None:
+    def __init__(self, status_code: int, text: str = "", url: str = "") -> None:
         self.status_code = status_code
         self.text = text
         self.headers: dict[str, str] = {}
+        # M-35：模拟重定向后的最终落地 URL
+        self.url = url
         # L-11：探针读正文改走 _bounded_probe_get 的流式形态，故桩要能当流式响应用
         # （上下文协议 + iter_bytes + encoding）。刻意整段一次交出、不在桩里重实现「读满上限即断」。
         self.encoding = "utf-8"
@@ -351,15 +353,21 @@ class _Resp:
 
 
 class _RecordingClient:
-    # 记录每一次 GET 的 (url, headers)，按 URL 返回预置正文
-    def __init__(self, bodies: dict[str, str], default_status: int = 200) -> None:
+    # 记录每一次 GET 的 (url, headers)，按 URL 返回预置正文；final_urls 可覆盖响应落地 URL
+    def __init__(
+        self,
+        bodies: dict[str, str],
+        default_status: int = 200,
+        final_urls: dict[str, str] | None = None,
+    ) -> None:
         self.bodies = bodies
         self.default_status = default_status
+        self.final_urls = final_urls or {}
         self.calls: list[tuple[str, dict[str, str]]] = []
 
     def get(self, url: str, headers: dict[str, str] | None = None, follow_redirects: bool = True) -> _Resp:
         self.calls.append((url, dict(headers or {})))
-        return _Resp(self.default_status, self.bodies.get(url, ""))
+        return _Resp(self.default_status, self.bodies.get(url, ""), self.final_urls.get(url, url))
 
     def stream(
         self,
@@ -423,6 +431,41 @@ class TestDerivedHopScope:
         # 同域的分片请求保留 Cookie（分片与列表同域是常态）
         seg_headers = client.headers_for("seg.ts")
         assert seg_headers is not None and seg_headers.get("cookie") == "SESS=secret"
+
+    def test_cross_domain_variant_relative_segment_carries_no_cookie(self) -> None:
+        # 安全回归锁：跨域变体清单里的相对分片也必须剥 Cookie——若拿 media_url（跨域变体的落地
+        # URL）做同域基准，会使相对分片与变体同域而被判「同域」，把原 Cookie 发给外部域。
+        variant = "https://evil.example.net/steal.m3u8"
+        client = _RecordingClient(
+            {
+                _PLAYLIST: f"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\n{variant}\n",
+                variant: "#EXTM3U\n#EXTINF:4.0,\nseg.ts\n",
+            }
+        )
+        with (
+            patch.object(ss, "_PROBE_MIN_HOST_INTERVAL", 0),
+            patch.object(ss, "_PROBE_THROTTLE_JITTER", 0),
+        ):
+            assert ss._probe_hls_segment(cast(object, client), _PLAYLIST, _HEADERS) is True  # type: ignore[arg-type]
+        seg_headers = client.headers_for("evil.example.net/seg.ts")
+        assert seg_headers is not None
+        assert "cookie" not in {k.lower() for k in seg_headers}
+
+    def test_relative_segment_resolves_against_final_landing_url(self) -> None:
+        # M-35 回归锁：302 换目录后，相对分片必须按最终落地 URL 解析，而不是原始入口路径
+        start = "https://cdn.example.com/a/start.m3u8"
+        final = "https://cdn.example.com/b/dir/master.m3u8"
+        client = _RecordingClient(
+            {start: "#EXTM3U\n#EXTINF:4.0,\nseg1.ts\n"},
+            final_urls={start: final},
+        )
+        with (
+            patch.object(ss, "_PROBE_MIN_HOST_INTERVAL", 0),
+            patch.object(ss, "_PROBE_THROTTLE_JITTER", 0),
+        ):
+            assert ss._probe_hls_segment(cast(object, client), start, _HEADERS) is True  # type: ignore[arg-type]
+        assert client.headers_for("/b/dir/seg1.ts") is not None
+        assert client.headers_for("/a/seg1.ts") is None
 
     def test_cross_domain_segment_is_probed_without_cookie(self) -> None:
         # 斗鱼 hw 形态（列表与分片跨注册域）：探测照旧执行（分片 404 仍须判假绿），

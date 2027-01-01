@@ -89,6 +89,12 @@ def test_looks_like_secret_value_table(value: str, expected: bool) -> None:
         ("超时时间", False),
         ("cookie有效期", False),
         ("录制保存路径", False),
+        # M-11：cookie/session/auth/credential/webhook 类键名纳入键名正则兜底；
+        # web_auth_enable 是布尔开关不是凭据，走显式豁免避免被 auth 词段误判
+        ("custom_webhook", True),
+        ("my_cookie", True),
+        ("session_id", True),
+        ("web_auth_enable", False),
     ],
 )
 def test_is_sensitive_key_table(key: str, expected: bool) -> None:
@@ -132,7 +138,7 @@ def test_read_config_safe_masks_by_section_key_and_value(tmp_path: Path) -> None
         "web_token_expiry = 86400\n"
         "[录制设置]\n"
         "视频保存格式 = TS\n"
-        "webhook无凭据 = https://ntfy.sh/topic\n"
+        "普通链接无凭据 = https://ntfy.sh/topic\n"
         "空凭据位 =\n",
         encoding="utf-8",
     )
@@ -144,10 +150,10 @@ def test_read_config_safe_masks_by_section_key_and_value(tmp_path: Path) -> None
     assert result["推送配置"]["钉钉@手机号"] == SENSITIVE_MASK
     assert result["Web"]["web_password"] == SENSITIVE_MASK
     # 值形态防线不得误伤无凭据 URL；例外表不得掩掉数值型运维参数；非敏感键保持明文。
-    # [历史注] webhook无凭据 原挂在 [推送配置] 下——M-61 该节整节掩码后这半边判据在此节
-    # 不再可表达（节名白名单命中等义于「该节任何非空值都掩」），故挪到非白名单节，
+    # [历史注] 该键原叫 webhook无凭据 并挂在 [推送配置] 下——M-61 该节整节掩码后挪到非白名单节，
+    # M-11 又给键名正则补了 webhook 关键词使其改由键名判定命中，故改名成不含敏感词的中性键名，
     # 「值形态不误伤」的判据本身逐字保留
-    assert result["录制设置"]["webhook无凭据"] == "https://ntfy.sh/topic"
+    assert result["录制设置"]["普通链接无凭据"] == "https://ntfy.sh/topic"
     assert result["Web"]["web_token_expiry"] == "86400"
     assert result["录制设置"]["视频保存格式"] == "TS"
     # 空值不脱敏（写入侧靠「值 == '***' 则跳过」保护真实凭据，见 web/app.js saveConfig）
