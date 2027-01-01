@@ -18,4 +18,5 @@ src/javascript/*.js -text
 *.png binary
 *.ico binary
 *.mo binary
+*.pdb binary
 *.vbs binary

@@ -24,7 +24,6 @@ __pycache__/
 build/
 develop-eggs/
 dist/
-downloads/
 eggs/
 .eggs/
 lib/
@@ -81,7 +80,6 @@ tmp_*.txt
 # *.mo
 
 # Django stuff:
-*.log
 local_settings.py
 db.sqlite3
 db.sqlite3-journal
@@ -181,6 +179,9 @@ venv.bak/
 .dmypy.json
 dmypy.json
 
+# ruff
+.ruff_cache/
+
 # Pyre type checker
 .pyre/
 
@@ -230,10 +231,7 @@ ffmpeg/ffprobe
 downloads/
 recordings/
 
-backup_config/
-
-# 日志文件（含 logs/ 目录与根目录散落日志）
-logs/
+# 日志文件（logs/ 目录规则见上方「运行时自动生成目录」；此处兜底根目录散落日志）
 *.log
 *.log.*
 # 弹幕监控边车日志（logs/danmaku_monitor.jsonl；与 .dockerignore 同源维护）
@@ -245,7 +243,6 @@ logs/
 # Windows 特定文件
 Thumbs.db
 desktop.ini
-.DS_Store
 *.exe
 *.dll
 *.cmd
@@ -259,15 +256,10 @@ desktop.ini
 .AppleDouble
 .LSOverride
 
-# Linux 特定文件
-*~
-
 # 临时文件
 *.tmp
 *.temp
 *.bak
-*.swp
-*.swo
 
 # 过程性探针 / 调试残留（非源码，如 src/stream.pyc_probe_tmp，勿提交）
 *.pyc_probe_tmp
@@ -314,6 +306,9 @@ PERF_REVIEW_*.md
 # 测试输出目录（端到端 / 真实房间采集的临时产物）
 tests/_out_e2e/
 tests/_out_live/
+
+# 本地截图工具的临时输出目录
+.screenshots/
 
 # pytest 缓存残留（conftest 落盘型 cache 目录，曾被 basedpyright 误扫描）
 pytest-cache-files-*/

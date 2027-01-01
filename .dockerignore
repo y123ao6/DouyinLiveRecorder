@@ -1,10 +1,14 @@
 # =============================================================================
 # DouyinLiveRecorder .dockerignore
-# 目的：只把容器运行所需内容送入构建上下文，减小体积、避免宿主机敏感文件与开发产物进镜像。
-# 运行所需：main.py / web.py / gui.py + src/（javascript/ 签名脚本、platforms/ 各平台实现与
-#   弹幕采集、proto/ 弹幕协议）+ web/（面板前端）+ i18n/**/*.mo
+# 目的：只把容器构建与运行所需内容送入构建上下文，减小体积、避免宿主机敏感文件与开发产物进镜像。
+# 运行所需：main.py / web.py / gui.py / i18n.py / msg_push.py + src/（javascript/ 签名脚本、
+#   platforms/ 各平台实现与弹幕采集、proto/ 弹幕协议）+ web/（面板前端）+ assets/ + i18n/**/*.mo
+# 构建所需：pyproject.toml / requirements.txt / README.md / LICENSE（maturin 读取 pyproject 的
+#   readme 与 license-files 生成 wheel 元数据，缺 README.md 会直接构建失败）/ rust/（构建阶段编译
+#   PyO3 扩展，rust/target 与宿主机编译产物不入上下文）
 # 红线：编译好的 .mo 是 gettext 运行时必需、Dockerfile 不会重编译，**不可排除**；
-#   只排 .po 源文件（编译脚本 compile_po.py 在 scripts/ 下，随 scripts/ 整目录排除）。
+#   README.md 与 LICENSE 是构建元数据输入，**不可排除**；
+#   只排 i18n/**/*.po 源文件（编译脚本 compile_po.py 在 scripts/ 下，随 scripts/ 整目录排除）。
 # =============================================================================
 
 # ---------- Git / CI（构建上下文无需版本库与流水线定义）----------
@@ -17,6 +21,7 @@
 .workbuddy/
 .codebuddy/
 .trae/
+.zcode/
 
 # ---------- 本地工具 / 审查生成物（与 .gitignore 及 pyproject 各工具排除列表同源）----------
 .mimosa/
@@ -30,22 +35,21 @@
 .plugin-src/
 .tmp-dps-extract/
 .v2c/
+.screenshots/
 # SDD/治理式流程技能在仓库内留下的工作区（brief/report/review/diff + 运行日志快照）。
 # 本目录曾因未登记而被 `Dockerfile:112` 的 `COPY . ./` 打进对外镜像（2026-10-03 评审 I-3），
 # 与 .gitignore 及 pyproject 各工具排除列表同源维护，见 AGENTS.md「dockerignore / gitignore 同源约定」。
 .superpowers/
 pytest-cache-files-*/
 
-# ---------- 文档（容器内无需运行）----------
-README.md
+# ---------- 文档（容器内无需运行；README.md / LICENSE 供 maturin 构建元数据读取，保留）----------
 README_EN.md
-LICENSE
 CODE_WIKI.md
 CODE_WIKI_EN.md
 AGENTS.md
-# 更新日志归档卷（2026-09-28 新增）：这些条目原先就在上面四份根文档的正文里，
-# 随根文档一起不进镜像；拆分只是换了存放位置，不得因此新增镜像体积。
-docs/changelog/
+# 文档目录整目录排除（含 docs/changelog、agent-reference、gui-redesign、rust-acceleration、worklog）。
+# 更新日志归档卷原先在根文档正文里，随根文档一起不进镜像，拆分只是换存放位置，不得新增镜像体积。
+docs/
 # 审查 / 排查记录与开发期笔记（2026-09-14 由逐文件名列举改为本形态：逐文件名会持续腐化，
 # 新增同类文档自动落入排除，无需再改本文件）
 CODE_CHANGES.md
@@ -68,9 +72,13 @@ docker-compose*.yml
 # ---------- 依赖锁文件（镜像经 requirements.txt 用 pip 安装，不消费 uv.lock）----------
 uv.lock
 
-# ---------- Python 缓存 ----------
+# ---------- Python 缓存与类型/检查工具缓存 ----------
 __pycache__/
 .mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.cache/
+.hypothesis/
 *.py[cod]
 *$py.class
 
@@ -83,11 +91,12 @@ ENV/
 
 # ---------- 测试和覆盖率（镜像不含测试代码与覆盖率产物）----------
 tests/
-.pytest_cache/
 .coverage
 .coverage.*
 coverage.json
+coverage.xml
 htmlcov/
+cover/
 .tox/
 .nox/
 .coveragerc-concurrency
@@ -95,8 +104,9 @@ htmlcov/
 # ---------- 维护脚本（CI / i18n / 版本同步工具，运行时链路不引用 scripts/）----------
 scripts/
 
-# ---------- 开发工具配置（pre-commit 钩子定义，仅本地开发用；配套 pyproject dev extra 的 pre-commit>=3.6.0）----------
+# ---------- 开发工具配置（仅本地开发/静态检查用，运行时链路不引用）----------
 .pre-commit-config.yaml
+pyrightconfig.json
 
 # ---------- 类型存根（仅供 IDE / mypy 静态检查，运行时无用）----------
 typings/
@@ -109,6 +119,10 @@ typings/
 *~
 *.sublime-project
 *.sublime-workspace
+*.code-workspace
+*.iml
+*.iws
+*.ipr
 
 # ---------- 构建产物（PyInstaller 产物 / 打包中间文件）----------
 build/
@@ -140,23 +154,25 @@ recordings/
 logs/
 backup_config/
 
-# ---------- 平台二进制（容器内改用 apt 安装 ffmpeg 与 nodejs，不拷宿主机二进制）----------
+# ---------- 平台二进制与本地编译产物（容器内用 apt 安装 ffmpeg/nodejs，且在镜像内自行编译扩展）----------
 ffmpeg/
 node/
 node-v*.zip
+*.exe
+*.dll
+*.pyd
+*.so
+*.pdb
+*.cmd
+*.bat
+*.vbs
 
 # ---------- 翻译：仅排除 .po 源文件，编译好的 .mo 必须保留 ----------
 # [历史注] MID-2255 删掉了曾有的 `i18n/**/compile_po.py`：该脚本真身在 scripts/ 下，
 # i18n/ 内从来没有这个文件，规则永不匹配、属空规则；回归锁见
 # tests/test_build_exe.py::test_dockerignore_excludes_dev_only_artifacts_as_bare_patterns。
 i18n/**/*.po
-
-# ---------- Windows 专用二进制与脚本（容器内为 Linux，无需）----------
-*.exe
-*.dll
-*.cmd
-*.bat
-*.vbs
+*.pot
 
 # ---------- 临时文件与调试残留（与 .gitignore 同源维护）----------
 # *.jsonl：弹幕监控边车日志（logs/danmaku_monitor.jsonl 等），与下方 logs/ 目录排除互补；
@@ -172,8 +188,6 @@ tmp_*.txt
 *.tmp
 *.temp
 *.bak
-*.swp
-*.swo
 *.log
 *.jsonl
 *.pyc_probe_tmp
@@ -183,6 +197,8 @@ _probe_*.py
 
 # ---------- 系统文件 ----------
 .DS_Store
+.AppleDouble
+.LSOverride
 Thumbs.db
 desktop.ini
 
