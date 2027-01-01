@@ -964,33 +964,46 @@ brew install node
 
 ## ⏳ 更新日志
 
-### v4.9.0 (2026-12-08 ~ 2026-12-21) — Rust 扩展三项下沉（Tars 解码 / SSRF aton / X-Bogus 字节运算，差分 1825 条）/ 平台链接识别改 DNS 标签边界准入并统一分派 / JS 引擎统一为 exejs（摘除 PyExecJS）/ 持续监控列表随直播间状态动态维护 / 许可证统一 MITNC-1.0 与元数据单一事实源对账 / 全仓注释审计取消 13% 密度下限 / maturin 纳入 build extra 并加 CI 自证
+### v4.9.0 (2026-12-08 ~ 2027-01-01) — Rust 扩展三项下沉（Tars 解码 / SSRF aton / X-Bogus 字节运算，差分 1825 条）/ 平台链接识别改 DNS 标签边界准入并统一分派 / JS 引擎统一为 exejs（摘除 PyExecJS）/ 持续监控列表随直播间状态动态维护 / 快手 CDN 节点固定与 Docker IPv4 优先 / 抖音「暂无直播间」语义与 MP4 校验发布 / 审查整改（S/M 组与 L-01~L-06）/ 许可证升级 MITNC-1.1 与元数据单一事实源对账 / 全仓注释审计取消 13% 密度下限 / maturin 纳入 build extra 并加 CI 自证
 
-> 本版本（v4.9.0，2026-12-08 ~ 12-21）是一次「热点继续下沉 + 准入口径统一 + 元数据收口」周期：① **Rust 加速扩容**——新增 `decode_hy_push`（Tars 高层解码）、`ipv4_from_aton`（SSRF aton 算术）、`_xbogus` 的 RC4 + 自定义 base64 三项下沉，导出 4 个新符号并同步 `.pyi`，差分锁扩到 1825 条，变异验证×3，真机 URL 验证（虎牙弹幕 WSS / HLS 探针 / 抖音解析）；② **准入与分派统一**——`PLATFORM_HOST` / `OVERSEAS_PLATFORM_HOST` 改 DNS 标签边界 + 祖域条目，配置行 URL 做文本清洗，抖音 `web_rid` 改按 `urlsplit().path` 取段（新增 `www.douyin.com/root/live/<id>` 形态），Shopee 地区站补分派；③ **录制链路**——持续监控列表随直播间状态动态维护（`monitor_url_set` / `recording_url_set` + 录制开始/结束钩子），关播后加回并由主循环重新拉起；④ **依赖与合规**——JS 引擎统一为 exejs（删除 PyExecJS 回退与类型存根），许可证由 MIT 改为 MITNC-1.0，PKG-INFO 改用 `License-Expression` 并移除冲突的 MIT classifier；⑤ **工程收口**——`sync_metadata.py --check` 增加 PKG-INFO 内嵌 README 正文比对并纳入门禁 / pre-commit / CI 三重拦截，全仓注释审计后取消 13% 密度下限，`maturin` 显式纳入 `build` extra 且 CI 加自证。**存在授权范围变更（MIT → MITNC-1.0）与依赖面变更（运行时删除 PyExecJS，18 → 17 条）**，见下方专节。详细根因与验证见 [CODE_WIKI.md](CODE_WIKI.md)。
+> 本版本（v4.9.0，2026-12-08 ~ 2027-01-01）是一次「热点继续下沉 + 准入口径统一 + 录制与安全加固 + 元数据收口」周期：① **Rust 加速扩容**——新增 `decode_hy_push`、`ipv4_from_aton`、`_xbogus` 的 RC4 + 自定义 base64 三项下沉，导出 4 个新符号并同步 `.pyi`，差分锁扩到 1825 条；② **准入与分派统一**——`PLATFORM_HOST` / `OVERSEAS_PLATFORM_HOST` 改 DNS 标签边界 + 祖域条目，抖音 `web_rid` 改按 `urlsplit().path` 取段，Shopee 地区站补分派；③ **录制与平台适配**——持续监控列表动态维护，并适配上游快手源站 CDN 节点固定、Docker IPv4 优先、抖音「暂无直播间」语义、MP4 转码校验后发布与 URL_config 读取持锁；④ **审查整改**——完成 2027-01-01 全仓审查 S/M 组与 2026-12-26 轻微项 L-01~L-06 整改；⑤ **依赖与合规**——JS 引擎统一为 exejs（删除 PyExecJS 回退与类型存根），许可证由 MIT 改为 MITNC-1.0 并升级至 MITNC-1.1，PKG-INFO 改用 `License-Expression` 并移除冲突的 MIT classifier；⑥ **工程收口**——`sync_metadata.py --check` 增加 PKG-INFO 内嵌 README 正文比对并纳入门禁 / pre-commit / CI 三重拦截，全仓注释审计后取消 13% 密度下限，`maturin` 显式纳入 `build` extra 且 CI 加自证，四语 i18n 目录与派生元数据同步。**存在授权范围变更（MIT → MITNC-1.0 → MITNC-1.1）、compose 默认卷挂载语义变化（bind → 命名卷）与依赖面变更（运行时删除 PyExecJS，18 → 17 条）**，见下方专节。详细根因与验证见 [CODE_WIKI.md](CODE_WIKI.md)。
 
 **✨ 新增功能 / 改进**
 - **Rust 扩展三项下沉**：`decode_hy_push`（虎牙 Tars 高层解码，单导出不暴露游标类）、`ipv4_from_aton`（SSRF aton 纯算术子集，`stream_select` / `web_config` 收敛为一份）、`_xbogus` 的 RC4 + 自定义 base64；`core_version()` 随 `rust/Cargo.toml` 对齐 4.9.0，扩展缺失时降级纯 Python、调用点零改动。
 - **持续监控列表动态维护**：新增 `monitor_url_set` / `recording_url_set` 与 `mark_recording_started` / `mark_recording_ended` 录制钩子；已开播且已录制的房间移出监控、关播后加回并由主循环重新拉起，`monitoring` 改由列表长度派生。
-- **构建与打包链补全**：`maturin>=1.9,<2.0` 显式列入 `build` extra（与 `[build-system] requires` 同源），`pip install -e ".[build]"` 一次装齐；CI 发布/打包 job 各加 `python -m maturin --version` 自证。
+- **构建与打包链补全**：`maturin>=1.9,<2.0` 显式列入 `build` extra（与 `[build-system] requires` 同源），`pip install -e ".[build]"` 一次装齐；CI 发布/打包 job 各加 `python -m maturin --version` 自证，并补齐 Rust 扩展本地构建文档。
+- **快手源站 CDN 节点固定与 Docker IPv4 优先**（上游 totootao 适配）：新增 `src/cdn_host_pin.py`，仅 POSIX 下收集快手直播源 A 记录候选、以同源 ffmpeg 命令拉 1 秒探测并固定可用节点到 `/etc/hosts`（缓存 10 分钟，写失败/全失败/异常/atexit 恢复），`_pin_kuaishou_cdn_host` 接入 `start_record`；Dockerfile 向 `/etc/gai.conf` 追加 `precedence ::ffff:0:0/96 100`，容器内 IPv4 优先，规避无 IPv6 出口时 ffmpeg 超时（rc=146）。
+- **抖音「暂无直播间」语义、MP4 校验发布与 URL_config 读取持锁**（上游 ringoju1ce 适配）：抖音 web/enter 命中「空列表 + nickname 非空 + `enter_room_id` 空 + `room_status == 2`」返回 `no_live_room`，经 `DouyinStreamUrl` 透传并提前返回 `is_live=False`，`start_record` 轮首归零、轮末 30 分钟复检走 `record_success` 不喂熔断；MP4 转码改用 `.remux-<uuid>.tmp` + ffprobe 视频轨校验 + `os.replace` 原子发布，目标已存在/校验失败时保留源文件并回收临时文件；URL_config.ini 两处读取包入 `file_update_lock` 防整文件重写半写态。
+- **四语 i18n 目录与主入口文案同步**：新增快手 CDN 固定 5 条、后处理 2 条及本轮 9 条条目（`弹幕采集器停止异常: {type_name}: {e}`、CLI 直播间网址输入提示、7 条 ffmpeg 退出码提示），并更新 SMTP 文案；`main.py` 3 处 logger f-string 改 `i18n.tr`、输入提示与退出码提示接入查表，`i18n.py::set_language` 加锁原子替换语言码与翻译函数；四语键集合一致（各 929 键、占位符 0 差异），重编译 `zh_CN.mo`（930 条含头部）。
+
+**🐛 修复的问题**
+- **平台链接识别与抖音 web_rid 口径**：准入改为 DNS 标签边界 + 祖域条目并统一分派，配置行 URL 做文本清洗，抖音 `web_rid` 改按 `urlsplit().path` 取段（补 `www.douyin.com/root/live/<id>` 形态），Shopee 地区站补分派。
+- **2027-01-01 安全审查整改（S/M 组）——发布链与构建**：移除 `DLR_RUNTIME_SHA256` 静态表整表注入以恢复 `--pin-source adopt`（人工注入时 URL/哈希整对回退内置静态表）；Release 预建改 `draft: true` 且仅回收本轮新建；发布 zip 按原字节复制 `StopRecording.vbs`；构建下载体与 tar 解压增加字节/成员数上限；VBS 进程名匹配补右边界；CI pytest warnings 闸门复用首轮输出并纳入 stderr。
+- **2027-01-01 安全审查整改——凭据、SSRF、Web / 配置 / 推送 / 网络**：`mask_credentials` 覆盖多 `@` 口令、JSON 转义键、Cookie 分号段与代理账密，logger patcher 覆盖 traceback 异常文本；跨域 m3u8 与抖音 HTML 兜底按目标 host 剥 Cookie，SOOP 接口改 HTTPS；Bearer token 绑定口令指纹与配置文件、SSE 计数随响应释放并设并发上限、`web_password` 一律按明文哈希、敏感键脱敏补 `cookie/session/auth/webhook`；配置写回改行级单键补写并处理续行、备份脱敏覆盖节首缩进键；SMTP 支持 `host:port` 拆分且 STARTTLS 失败中止明文发送；代理候选解析与坏候选回退；DNS 解析线程有界槽位；spider 尾斜杠/`#`/`codec` 参数拼接与子串路由修正，`stream_select` 修复 HLS 302 相对分片基址与 h265 候选保护顺序。
+- **2027-01-01 安全审查整改——录制 / GUI / 入口 / Rust / 门禁脚本**：`start_record` 弹幕 `stop()` 异常后仍清理 ffmpeg 与注册表，`_record_output_bytes` 的 `-1` 判零产物失败、等待不覆盖 `+60s` 退避，`_app_root` / `script_path` 支持 pip console_script；GUI 字体偏好启动应用、偏好读取捕 `UnicodeDecodeError`、设置冲突补 `reload`、录制输出空闲 1s 冲刷并清理陈旧 PID；`web.py` 保存/恢复 SIGINT 且线程启动异常收敛；库函数不再 `import main` 触发顶层副作用；Rust Tars `skip` 负长度校验与 Python 对齐、`is_valid_ipv6` 空组判定与正则缓存上限修正、`clean_name` 空白判定收敛，`Cargo.toml` `license-file` 改指 `../LICENSE`，`pyrightconfig.json` 移除非法 `license` 键；门禁守卫、注释等价校验、`run_gates`、`sync_metadata`、`smoke_test` 与独立副本补首请求内网闸/跨源剥头/公共后缀域判/日志脱敏等加固。
+- **2026-12-26 轻微项 L-01~L-06 整改**：清理 spider / GUI / standalone / check_skill 等死代码、死分支与死参数，JS 签名脚本补隐式全局声明并同步 `_JS_SHA256_EXPECTED` 钉定；修 `cookie_cache` 副本、`effective_proxy` 缓存键、正则 `#` 终止符、`statusCd` 复查、URL 替换计数、proxy IPv6 校验、`parse_config_bool`、`check_coverage` 非 dict 汇总退 rc=2、安装器 `install_lock` 重入、TOFU 原子写、平台空值/类型兜底、`ws_client` / `collector` 边界等；`web/app.js` 掩码限定/列表代次/语言重渲染/保存重入/弹幕流保护/无障碍文案、`web/motion.js` 回退定时器 16ms 可取消、根 `index.html` 仅改 URL 前缀；构建/CI/仓库卫生同步（`build_exe` 签名 URL 白名单与 zip 成员上限、VBS `Dictionary.Exists`/taskkill 返回码、ignore 临时文件族、pre-commit 排除 `src/javascript/`、retry 末次不 sleep、issue-translator 超时）。
 
 **⚠️ 破坏性变更 / 行为变化**
-- **许可证由 MIT 变更为 MITNC-1.0**（MIT + NO CLAUDE，新增 Excluded Party 排除与 TDM opt-out 条款），授权范围收紧；`PKG-INFO` 改 `License-Expression: LicenseRef-MITNC-1.0` 并移除与 PEP 639 冲突的 MIT classifier。
+- **许可证由 MIT 变更为 MITNC-1.1**（本周期内先统一为 MITNC-1.0，随后升级至 MIT + No Capture License (MITNC-1.1)，授权范围收紧）；`pyproject.toml` 声明 `license = "LicenseRef-MITNC-1.1"` 与 `license-files = ["LICENSE"]`，`PKG-INFO` 改为 `License-Expression: LicenseRef-MITNC-1.1` 并移除与 PEP 639 冲突的 MIT classifier。
 - **JS 执行引擎统一为 exejs**：删除 `src/spider.py` / `src/utils.py` 的 PyExecJS 回退分支与 `typings/execjs/` 存根，`ProgramError` 对外不变并映射 `ExejsProgramError`。
 - **注释密度下限取消**：`check_annotations.py --min-density` 参数移除，密度改纯统计；AGENTS「修改注释只增不改」改为「得到许可后可删改」，删改后须跑 `--baseline` 证明只动注释。
+- **compose 默认卷挂载语义变化**：`config` 保留宿主机 bind mount，`downloads` / `logs` / `backup_config` 改用命名卷 `dlr_downloads` / `dlr_logs` / `dlr_backup_config`（首次创建继承镜像内 `recorder:recorder` 属主），既有宿主机目录数据需迁移。
 
 **📦 依赖变更**
 - **运行时依赖 -1**：摘除 `PyExecJS`（18 → 17 条），`exejs` 成唯一 JS 引擎；egg-info / uv.lock 同步重生。
 - **构建依赖 +1**：`[build]` extra 新增 `maturin>=1.9,<2.0`；Rust crate 依赖 `unicode-normalization` 不进 `requirements.txt`。
+- 本周期后续阶段（2026-12-26 / 2027-01-01）无运行时依赖增删、无配置键新增。
 
 **🛠️ 仓库维护与文档**
 - 元数据单一事实源对账：`sync_metadata.py --check` 增加 PKG-INFO 内嵌 README 正文比对（漂移退 1），纳入 AGENTS 门禁块 / pre-commit / CI 三重拦截；`README.md` 与 PKG-INFO 内嵌正文逐字节对齐。
 - 全仓注释审计（263 文件 / 28,526 行注释）：删除纯历史注、重复块与墓碑注释及 `build_exe.py` 5 处体积标注，AST 完全等价。
-- 双语 CODE_WIKI 按模块改动总览（8 模块 / 32 条）与归档卷同步至 2026-12-21。
+- egg-info 重建：`License-Expression` 更新为 `LicenseRef-MITNC-1.1`、内嵌 README 与新版 `README.md` 对齐；`SOURCES.txt` 补 `src/cdn_host_pin.py`、`tests/test_cdn_host_pin.py`、`tests/test_review_20261226_regressions.py`，`top_level.txt` 补 `cdn_host_pin`。
+- 双语 CODE_WIKI 按模块改动总览（8 模块 / 32 条）与归档卷同步至 2026-12-21；新增 2027-01-01 按模块改动总览（6 模块 / 23 条），归档卷追加 2026-12-26 与 2027-01-01 三条记录并归档 `CODE_REVIEW_2026-12-26.md` / `CODE_REVIEW_2027-01-01.md`，目录树补 `cdn_host_pin.py`，compose 头注释与 README / CODE_WIKI 数据挂载说明同步为命名卷。
 
 **🧪 测试与验证**
 - 差分与变异：Rust 差分锁 1825 条全绿，变异验证×3（Tars 边界 / aton 范围 / xbogus 字母表）效应精确吻合，`cargo test --no-default-features` 8 passed。
-- 门禁读数：`run_gates.py` 11 条全绿；全量 `pytest` 6631 passed / 16 skipped（8 条 `test_ci_retry_action.py` 为本机无 WSL 分发版环境项，2026-12-20）；覆盖率 85.03%（67 模块全达标）；mypy 双平台 251 文件零问题、basedpyright 0/0/0、`ty check` All checks passed。
-- 真机 / 端到端：虎牙 `https://www.huya.com/660000` 弹幕 WSS 收到 `online` 帧、公网 HLS `https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8` 校验通过、抖音 `https://live.douyin.com/745964462470` 解析与弹幕握手成功。
+- 门禁与新增回归锁：新增 `tests/test_cdn_host_pin.py`（23 条）与 `tests/test_review_20261226_regressions.py`，并同步守卫/配置/弹幕/下载/同源/网络/独立副本/Tars/ICO/脱敏/后处理/抖音无直播间/MP4 校验发布等回归锁；2026-12-26 整改后 `run_gates.py` 12 条 `--check` 全绿、全量 `pytest` 6670 passed / 16 skipped（仅既有 `tests/test_ci_retry_action.py` 8 条本机无 WSL bash 失败）；2027-01-01 阶段 ruff/ty/mypy、basedpyright 0/0/0、`check_coverage.py` 68 模块全达标（新模块 93.9%、总 85.09%），全量 pytest 6697 passed / 16 skipped / 13 failed（13 条为洁净 HEAD 可复现的既有失败）。
+- 真机 / 端到端：虎牙 `https://www.huya.com/660000` 弹幕 WSS 收到 `online` 帧、公网 HLS `https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8` 校验通过、抖音 `https://live.douyin.com/745964462470` 解析与弹幕握手成功；2027-01-01 快手源站 CDN 探测需 POSIX 环境与开播态、抖音「暂无直播间」长复检与 MP4 发布链需真实房间，本机未执行，交回用户在对应环境验证。
 
 ### v4.8.0 (2026-11-07 ~ 2026-12-06) — PyO3 热点迁移 Phase 1（Rust 扩展 src._dlr_core + maturin 构建后端，六函数下沉，最高 8.52x）/ 质量门禁工具链切换为 Ruff 0.17.6 + ty 1.2.0（CI 的 ty 门禁归位 typecheck）/ NO_PROXY 崩溃双层加固（启动期环境归一化 + httpx 构造点显式代理解析）/ 运行时兼容范围扩到 Python 3.15 与 Node.js 26.14.0 / 无节配置备份不再落成 0 字节 / 侧栏偏好下拉滚轮误切修复 / i18n 四语目录 1206 → 913 键 / 平台数表述统一为 51 与元数据同源对账
 
