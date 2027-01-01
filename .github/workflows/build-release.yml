@@ -81,7 +81,6 @@ jobs:
       is_release: ${{ steps.version.outputs.is_release }}
       # 运行时二进制 SHA256 钉定表（JSON，按 <os>-<arch> 分列），透传给 build job 的
       # DLR_RUNTIME_SHA256；缺任一项时上一步已让 prepare 失败（SEV-10 fail-closed）
-      runtime_pins: ${{ steps.runtime-pins.outputs.pins }}
       # 与 ci.yml 保持一致的运行环境常量（单一事实源，改一处即全局生效）
       python_build: ${{ steps.consts.outputs.python_build }}
       node_version: ${{ steps.consts.outputs.node_version }}
@@ -165,9 +164,6 @@ jobs:
         run: |
           set -euo pipefail
           python scripts/check_runtime_pins.py --strict
-          # 校验通过后把整表以 JSON 透传给 build job（env 注入，与仓库内容同一份值）
-          pins=$(python scripts/check_runtime_pins.py --emit-env)
-          echo "pins=${pins}" >> "$GITHUB_OUTPUT"
 
       - name: Write job summary
         shell: bash
@@ -196,6 +192,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+    outputs:
+      created_this_run: ${{ steps.release-state.outputs.created }}
     steps:
       # 手动发版路径需要 git 仓库来打/推 tag（Ensure git tag exists 步骤）。
       # 若无 checkout，runner 无 .git 目录，git 命令直接报
@@ -237,6 +235,26 @@ jobs:
             git push origin "$TAG"
           fi
 
+      # M-26：记录本轮预建前是否已存在同名 Release，release-guard 只回收本轮新建的残缺 Release。
+      - name: Check existing release state
+        id: release-state
+        if: >-
+          needs.prepare.outputs.is_release == 'true' ||
+          (github.event_name == 'workflow_dispatch' && inputs.create_release == true)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="v${{ needs.prepare.outputs.version }}"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "created=false" >> "$GITHUB_OUTPUT"
+            echo "同名 Release ${TAG} 已存在：本轮仅复用、不得由失败护栏删除"
+          else
+            echo "created=true" >> "$GITHUB_OUTPUT"
+            echo "同名 Release ${TAG} 不存在：本轮预建属新建"
+          fi
+
       - name: Preallocate GitHub Release
         if: >-
           needs.prepare.outputs.is_release == 'true' ||
@@ -248,7 +266,8 @@ jobs:
           tag_name: v${{ needs.prepare.outputs.version }}
           # 仅建记录，不传 files；body/notes 由 release job 的 Finalize 收尾统一写
           name: v${{ needs.prepare.outputs.version }}
-          draft: false
+          # M-26：先建草稿，由 release job 的 Finalize 在 8 个附件校验齐全后才公开
+          draft: true
           prerelease: false
 
   # ── 1. 四平台构建 + 冒烟 ─────────────────────────────────────────────────
@@ -399,7 +418,9 @@ jobs:
 
       # --require-pinned：显式表达「发布路径缺钉定即终止」（build_exe.py 在 CI 下本来也
       # 会因 GITHUB_ACTIONS=true 默认开启，这里写出来是为了让发布命令自解释）。
-      # DLR_RUNTIME_SHA256 由 prepare 的校验步骤透传，与 build_exe.py 的钉定表同一份值。
+      # S-01：不再把 prepare 的 --emit-env 整张静态钉定表注入 DLR_RUNTIME_SHA256——那会让所有槽位
+      # 变成 fixed_slots、彻底中和 --pin-source adopt。内置表本身即离线回退基线；需要复现构建时
+      # 才由操作者单独注入目标槽位（注入槽的哈希与 URL 整对回退静态表）。
       # --pin-source adopt：在线来源层动态提供本次判据——node 以「GPG 验签通过的官方
       # SHASUMS256.txt」为判据（发布钥匙指纹钉在 build_exe.py::_PIN_SOURCE_TABLE）；ffmpeg 以
       # 「当日官方清单值」为判据（windows=gyan 滚动 .sha256；linux=最新月末 autobuild 标签解析，
@@ -410,14 +431,10 @@ jobs:
       # 若又落进下方通用分支，它拿到的是 tee build_exe.log 而没有 xvfb-run——两条都不接受。
       - name: Build executables + smoke test (Linux, xvfb)
         if: startsWith(matrix.platform, 'linux')
-        env:
-          DLR_RUNTIME_SHA256: ${{ needs.prepare.outputs.runtime_pins }}
         run: xvfb-run -a python build_exe.py --smoke --dual --require-pinned --pin-source adopt
 
       - name: Build executables + smoke test
         if: "!startsWith(matrix.platform, 'linux')"
-        env:
-          DLR_RUNTIME_SHA256: ${{ needs.prepare.outputs.runtime_pins }}
         shell: bash
         run: |
           set -euo pipefail
@@ -493,12 +510,13 @@ jobs:
   # 修好后重跑本工作流即可重新发布，不必重新打 tag。
   release-guard:
     name: Release guard (rollback incomplete release)
-    needs: [prepare, build]
+    needs: [prepare, release-create, build]
     if: >-
       always() &&
       (needs.prepare.outputs.is_release == 'true' ||
        (github.event_name == 'workflow_dispatch' && inputs.create_release == true)) &&
-      needs.build.result != 'success'
+      needs.build.result != 'success' &&
+      needs.release-create.outputs.created_this_run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -518,6 +536,10 @@ jobs:
           fi
           count=$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets | length')
           echo "build 结果=${{ needs.build.result }}；Release ${TAG} 现有 ${count} 个附件（完整应为 8 个）"
+          if [ "$count" != "0" ]; then
+            echo "::warning::Release ${TAG} 已有 ${count} 个既有附件，拒绝自动删除；请人工确认后处理"
+            exit 0
+          fi
           gh release delete "$TAG" --repo "$REPO" --yes
           echo "::warning::已回收残缺 Release ${TAG}（原附件数 ${count}）。修复后重跑本工作流即可重新发布；tag 保留。"
 

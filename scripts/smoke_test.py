@@ -317,8 +317,10 @@ def run_check(check: CheckConfig, base_url: str | None, default_timeout: float) 
 
     # JSON 字段校验
     if expect_json:
+        json_ok = False
         try:
             parsed = cast(object, json.loads(content))
+            json_ok = True
         except Exception as e:
             errors.append(f"响应不是合法 JSON: {e}")
             parsed = None
@@ -328,6 +330,10 @@ def run_check(check: CheckConfig, base_url: str | None, default_timeout: float) 
                 actual = typed.get(key)
                 if actual != val:
                     errors.append(f"JSON 字段 {key}={actual!r} != 期望 {val!r}")
+        elif json_ok:
+            # 合法 JSON 但不是 object（数组/标量/null）时字段断言无从逐项比对，必须显式记错，
+            # 否则「响应结构退化成数组」会被静默判 PASS。
+            errors.append(f"响应 JSON 非 object（实际类型 {type(parsed).__name__}）")
 
     # 三类断言（状态码 / 文本包含 / JSON 字段）共用同一个 errors 列表、全程不短路：
     # 一次运行就把「这次响应错在哪」全部打出来，不必改一条配置再跑一次。

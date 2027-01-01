@@ -414,6 +414,18 @@ def copy_external_binaries(include_runtime: bool = True) -> None:
     # 凭据置空），并由 make_zip 内的凭据断言兜第二道：这里是「不产生」，那里是「产生了就拦住」，同源判据但互不替代。
     _prepare_config_dir()
     _copy_app_icon()
+    _copy_stop_recording_script()
+
+
+def _copy_stop_recording_script() -> None:
+    # M-20：README 承诺的图形化停录工具须随发布 zip 放根目录（VBS 以自身所在目录为锚点）。
+    # copy2 保持原始 UTF-16LE BOM + CRLF 字节，禁止 read_text/write_text 转码。
+    src = PROJECT_ROOT / "StopRecording.vbs"
+    if not src.is_file():
+        return
+    dst = RELEASE_DIR / "StopRecording.vbs"
+    _ = shutil.copy2(src, dst)
+    print(f"[build] 已复制 StopRecording.vbs -> {dst}")
 
 
 def _copy_app_icon() -> None:
@@ -851,13 +863,36 @@ def _env_pins() -> dict[str, str]:
     return {str(k): str(v).strip().lower() for k, v in merged.items()}
 
 
+_RUNTIME_SLOT_NAMES = ("ffmpeg", "ffprobe", "node")
+
+
+def _normalize_injection_key(key: str) -> str:
+    # 形态③（按下载文件名注入）映射回所属槽位：否则 fixed_slots 只含 'node' 不认文件名键，
+    # 在线值会覆盖注入值，且 _download_file 优先查槽位键让文件名键永远轮不到。
+    lowered = key.strip().lower()
+    if lowered in _RUNTIME_SLOT_NAMES:
+        return lowered
+    base = lowered.rsplit("/", 1)[-1]
+    if base.startswith("node-") or base.startswith("node."):
+        return "node"
+    if base.startswith("ffprobe"):
+        return "ffprobe"
+    if base.startswith("ffmpeg"):
+        return "ffmpeg"
+    return key
+
+
+def _env_fixed_slots() -> set[str]:
+    return {_normalize_injection_key(k) for k in _env_pins()}
+
+
 def _pinned_slots() -> dict[str, str]:
     # 合并内置钉定表（当前运行时键那一段）与环境变量覆盖（环境变量优先，便于 CI 注入）。
     # 在线来源层排在两者之后、且只在被显式开启时才动作（默认 off，见该节头注释）。
     # DLR_RUNTIME_SHA256 显式注入的槽位是**人工钉死**的值（复现构建/应急锁定的逃生门），在线值不得
     # 覆盖它——否则「注入精确哈希」会被当日最新值顶掉，可复现性名存实亡。冲突时按注入值判定并告警。
     merged = {str(k): str(v).strip().lower() for k, v in _PINNED_RUNTIME_SHA256.get(runtime_slot_key(), {}).items()}
-    injected_pins = _env_pins()
+    injected_pins = {_normalize_injection_key(k): str(v).strip().lower() for k, v in _env_pins().items()}
     merged.update(injected_pins)
     _apply_online_pin_source(merged, fixed_slots=set(injected_pins))
     return merged
@@ -1789,6 +1824,21 @@ def _apply_online_pin_source(merged: dict[str, str], *, fixed_slots: set[str] | 
         merged[slot] = online
 
 
+def _extract_tar_safely(archive: Path, dest: Path, mode: str) -> None:
+    # M-21：tar 解压前校验成员数与解压后总字节上限，防 tar 炸弹/百万小文件耗尽磁盘与 inode；
+    # filter="data" 只防路径穿越/链接，不防体积炸弹。
+    _MAX_TAR_MEMBERS = 20000
+    _MAX_TAR_UNCOMPRESSED_BYTES = 4 * 1024 * 1024 * 1024
+    with tarfile.open(archive, "r:gz" if mode == "r:gz" else "r:xz") as tf:
+        members = tf.getmembers()
+        if len(members) > _MAX_TAR_MEMBERS:
+            raise ValueError(f"{archive.name} 成员数 {len(members)} 超过上限 {_MAX_TAR_MEMBERS}")
+        total_size = sum(member.size for member in members if member.size > 0)
+        if total_size > _MAX_TAR_UNCOMPRESSED_BYTES:
+            raise ValueError(f"{archive.name} 解压总字节 {total_size} 超过上限 {_MAX_TAR_UNCOMPRESSED_BYTES}")
+        tf.extractall(dest, filter="data")
+
+
 # 下载文件到 dest 并打印进度（自动跟随重定向）；完成后按钉定值校验完整性，发布路径
 # （CI / --require-pinned）缺钉定即在下载前终止。
 # slot 为**必填关键字参数**：三平台的 ffmpeg 临时文件名都是 _ffmpeg_temp.zip / _ffmpeg_temp.tar.xz，
@@ -1812,8 +1862,12 @@ def _download_file(url: str, dest: Path, desc: str, *, slot: str) -> None:
 
     # 下载文件到 dest（带进度输出）；重定向由 urllib 自动跟随。
     print(f"[build] 下载 {desc}：{url}")
+    _MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024
     with urllib.request.urlopen(url, timeout=180) as resp:
-        total = int(resp.headers.get("Content-Length", 0))
+        try:
+            total = int(resp.headers.get("Content-Length", 0))
+        except TypeError, ValueError:
+            total = 0
         downloaded = 0
         with open(dest, "wb") as f:
             while True:
@@ -1822,6 +1876,11 @@ def _download_file(url: str, dest: Path, desc: str, *, slot: str) -> None:
                     break
                 f.write(chunk)
                 downloaded += len(chunk)
+                # M-21：构建期下载体必须有硬上限，超限中止并删残文件（防上游/镜像异常写满磁盘）
+                if downloaded > _MAX_DOWNLOAD_BYTES:
+                    f.close()
+                    dest.unlink(missing_ok=True)
+                    raise SystemExit(f"[build][FATAL] 下载体超过上限 {_MAX_DOWNLOAD_BYTES} 字节，已中止: {desc}")
                 if total:
                     pct = downloaded * 100 // total
                     print(f"\r[build] {desc}: {downloaded // 1024}KB / {total // 1024}KB ({pct}%)", end="", flush=True)
@@ -1991,10 +2050,7 @@ def _download_nodejs(target_dir: Path) -> bool:
             root_name = f"node-{version}-{node_plat}-{node_arch}"
             _extract_node_zip(archive, extract_tmp, root_name)
         else:
-            with tarfile.open(archive, "r:gz") as tf:
-                # 显式传 filter="data"，不依赖 Python 3.12+ 的默认值，
-                # 防止将来在更低版本解释器上构建时回归出路径穿越
-                tf.extractall(extract_tmp, filter="data")
+            _extract_tar_safely(archive, extract_tmp, "r:gz")
 
         extracted = extract_tmp / f"node-{version}-{node_plat}-{node_arch}"
         node_dir = target_dir / "node"
@@ -2086,7 +2142,11 @@ def _ffmpeg_source_url() -> str:
     # 先触发 _online_pin（带缓存）把 _MONTHLY_RESOLVED 填上，再取直链。解析不可用时回退内置直链：
     # 那是最后一次人工核对过的不可变标签，与内置哈希整对一致，只是版本滞后（显式告警，不静默）。
     entry = _online_pin_entry("ffmpeg")
-    if pin_source_mode() == PIN_SOURCE_ADOPT and entry.get("kind", "") == _PIN_KIND_GITHUB_MONTHLY:
+    # S-01：哈希侧被人工注入锁死时，下载 URL 必须同步回退内置静态直链（整对自洽），
+    # 否则会出现「在线新 URL + 静态旧哈希」的确定性 SHA256 失配。
+    if "ffmpeg" in _env_fixed_slots():
+        print("[build] ffmpeg 槽位已由 DLR_RUNTIME_SHA256 人工注入，下载直链回退内置静态表以保持 URL/哈希同源")
+    elif pin_source_mode() == PIN_SOURCE_ADOPT and entry.get("kind", "") == _PIN_KIND_GITHUB_MONTHLY:
         _ = _online_pin("ffmpeg")  # 触发解析（带缓存）；digest 由 _download_file 的钉定比对消费
         resolved = _MONTHLY_RESOLVED.get((key, "ffmpeg"))
         if resolved:
@@ -2155,9 +2215,7 @@ def _extract_linux_ffmpeg_binaries(archive: Path, ffmpeg_dir: Path) -> None:
     # 产物会「解包成功但一件没拷」，而调用方对此并无感知——唯一兜底只剩出包前的 verify_runtime_binaries。
     missing: list[str] = []
     with tempfile.TemporaryDirectory(dir=ffmpeg_dir.parent) as tmp:
-        with tarfile.open(archive, "r:xz") as tf:
-            # 显式传 filter 而非依赖解释器默认值（与 _download_nodejs 同一判据），防止在更低版本解释器上回归出路径穿越
-            tf.extractall(tmp, filter="data")
+        _extract_tar_safely(archive, Path(tmp), "r:xz")
         root = Path(tmp)
         for binary in ("ffmpeg", "ffprobe"):
             found = _find_runtime_binary(root, (binary,))

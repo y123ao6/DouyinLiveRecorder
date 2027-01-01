@@ -43,6 +43,8 @@ from .shared import (
 # 能连绵 200+ 行警告），逐行 emit 会让主线程事件队列积压；批量后 UI 侧每 200ms 只做一次
 # 光标定位而不是 200 次。
 _READ_BATCH_SIZE: Final[int] = 10
+# M-50：不足 10 行时也要按空闲时限冲刷，避免长时间静默期日志卡在读取线程本地缓冲
+_READ_FLUSH_INTERVAL_SECONDS: Final[float] = 1.0
 # 读线程「空行 + 进程仍活」形态的短轮询间隔与累计上限（M-79，2026-10-21）：readline()
 # 返回空串只意味着管道当前无数据（写端还被孙进程握着等），不代表进程已退出；旧实现按
 # 0.05s 无限忙轮询，没有任何退出条件。定稿 = 累计空等超过上限后退化为**阻塞** proc.wait()
@@ -140,6 +142,8 @@ class RecorderController(QObject):
         if session_id is not None and session_id != self._session_id:
             return  # 旧会话的迟到哨兵不得清掉新会话刚建立的句柄（与 _stop_worker_body 同判据）
         self._clear_process()
+        # M-49：自然结束已确认进程退出，启动期钉住的清理目标同步失效，避免退出时对复用 PID 树杀
+        self._cleanup_target_pid = None
 
     # ─── 启动 ───
 
@@ -435,47 +439,59 @@ class RecorderController(QObject):
             self._push((session_id,))
             return
 
-        idle_wait = 0.0
+        # M-50：独立泵线程阻塞读行投递到队列，主循环带超时取数据，空闲超过阈值即冲刷未满批次
+        from queue import Empty as _QueueEmpty
+        from queue import Queue as _Queue
+
+        line_queue: _Queue[str | None] = _Queue()
+
+        def _pump_lines() -> None:
+            idle_wait = 0.0
+            try:
+                while True:
+                    raw_line = proc.stdout.readline() if proc.stdout is not None else ""
+                    if not raw_line:
+                        if proc.poll() is not None:
+                            break
+                        idle_wait += _READ_POLL_INTERVAL_SECONDS
+                        if idle_wait >= _READ_IDLE_LIMIT_SECONDS:
+                            proc.wait()
+                            break
+                        time.sleep(_READ_POLL_INTERVAL_SECONDS)
+                        continue
+                    idle_wait = 0.0
+                    line_queue.put(raw_line)
+            except Exception:
+                pass
+            finally:
+                line_queue.put(None)
+
+        pump = threading.Thread(target=_pump_lines, name="dlr-gui-stdout-pump", daemon=True)
+        pump.start()
+        last_flush = time.monotonic()
         while True:
             try:
-                line = proc.stdout.readline()
-                if not line:
-                    if proc.poll() is not None:
-                        flush_batch()
-                        self._mark_session_stopped(session_id)
-                        self._push((session_id,))
-                        break
-                    # M-79：空行 + 进程仍在 = 管道瞬时无数据（典型：孙进程握着写端），旧实现
-                    # 只有 0.05s 忙轮询、没有任何退出条件——写端一直不关这条线程就永远每秒
-                    # 空转 20 次。定稿给累计上限：空等超过 _READ_IDLE_LIMIT_SECONDS 后退化为
-                    # 阻塞 proc.wait()（唤醒点是进程真实终止），随后走与 EOF+已退出同一条
-                    # 收尾出口，结束哨兵照投，UI 不会失去唯一的结束信号。
-                    idle_wait += _READ_POLL_INTERVAL_SECONDS
-                    if idle_wait >= _READ_IDLE_LIMIT_SECONDS:
-                        proc.wait()
-                        flush_batch()
-                        self._mark_session_stopped(session_id)
-                        self._push((session_id,))
-                        break
-                    time.sleep(_READ_POLL_INTERVAL_SECONDS)
-                    continue
-                idle_wait = 0.0
-                clean_line = ANSI_ESCAPE_PATTERN.sub("", line.rstrip())
-                batch.append((clean_line, "info"))
-                if len(batch) >= _READ_BATCH_SIZE:
+                line = line_queue.get(timeout=0.2)
+            except _QueueEmpty:
+                if batch and time.monotonic() - last_flush >= _READ_FLUSH_INTERVAL_SECONDS:
                     flush_batch()
-            except (ValueError, OSError) as e:
+                    last_flush = time.monotonic()
+                if proc.poll() is not None and not pump.is_alive():
+                    flush_batch()
+                    self._mark_session_stopped(session_id)
+                    self._push((session_id,))
+                    break
+                continue
+            if line is None:
                 flush_batch()
                 self._mark_session_stopped(session_id)
-                self._push([(f"输出流已关闭: {e}", "error")])
                 self._push((session_id,))
                 break
-            except Exception as e:
+            clean_line = ANSI_ESCAPE_PATTERN.sub("", line.rstrip())
+            batch.append((clean_line, "info"))
+            if len(batch) >= _READ_BATCH_SIZE or time.monotonic() - last_flush >= _READ_FLUSH_INTERVAL_SECONDS:
                 flush_batch()
-                self._mark_session_stopped(session_id)
-                self._push([(f"读取输出错误: {e}", "error")])
-                self._push((session_id,))
-                break
+                last_flush = time.monotonic()
         flush_batch()
 
     # 仅在会话未更替时把 running 置 False（WD-21：三条收尾统一口径）。

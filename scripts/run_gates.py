@@ -260,18 +260,14 @@ def _first_fenced_block(section: list[str]) -> list[str]:
     return out
 
 
-def is_write_command(cmd: str) -> bool:
-    # 判定格式化工具是否处于写模式（ruff format 未显式传 --check 即改写文件）。
-    # 命令起点只从两种位置识别：`python -m <module>` 的 <module>，或裸命令的 argv[0]。
-    # 不能扫描全部 token 判同名：`ruff check --select I` 里的 token 不该触发 format 守卫，
-    # 故只认结构位置起的多词键，不认任意 token。
+def _is_write_single_command(cmd: str) -> bool:
     try:
         argv = shlex.split(cmd.replace("\\", "/"))
     except ValueError:
         return False
     if not argv:
         return False
-    script = Path(argv[0]).name
+    script = Path(argv[0]).stem.lower()
     if script in ("python", "python3", "py") and len(argv) >= 2 and argv[1] == "-m":
         start = 2
     else:
@@ -281,9 +277,42 @@ def is_write_command(cmd: str) -> bool:
         if argv[start : start + len(words)] != words:
             continue
         rest = argv[start + len(words) :]
-        # 精确匹配：`--check` 或 `--check=...`（工具未来改带值开关时不至于漏判）
         return not any(any(tok == f or tok.startswith(f + "=") for f in check_flags) for tok in rest)
     return False
+
+
+def is_write_command(cmd: str) -> bool:
+    # 判定格式化工具是否处于写模式（ruff format 未显式传 --check 即改写文件）。
+    # M-17：解释器兼容 python.exe / 绝对路径（Path.stem），并按 shell 连接符拆子句逐段判，
+    # 防止 `ruff format --check . && ruff format .` 被整行含 --check 放过。
+    clauses = re.split(r"\s*(?:&&|\|\||[;|\n])\s*", cmd)
+    return any(_is_write_single_command(part) for part in clauses if part.strip())
+
+
+def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
+    # M-18：超时仅 kill 直接子进程时，Windows shell=True 下的 cmd.exe 子进程与孙进程仍持有管道；
+    # 按平台杀整棵树，失败再兜底 kill 直接子进程。
+    try:
+        if os.name == "nt":
+            _ = subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+            )
+        else:
+            import signal
+
+            killpg = getattr(os, "killpg", None)
+            getpgid = getattr(os, "getpgid", None)
+            if callable(killpg) and callable(getpgid):
+                killpg(getpgid(proc.pid), getattr(signal, "SIGKILL", 9))
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
 
 
 def run_command(cmd: str, extra_env: dict[str, str] | None = None) -> tuple[int, float, list[str]]:
@@ -365,8 +394,8 @@ def run_command(cmd: str, extra_env: dict[str, str] | None = None) -> tuple[int,
             print("    -> [WARN] stderr 读线程未在宽限期内退出，本次告警扫描面不完整", flush=True)
             timed_out = True
     if timed_out:
-        # 「门禁没跑成」的收口：先 kill 再等一小段，等不到也放行——继续等就还是无界阻塞。
-        proc.kill()
+        # 「门禁没跑成」的收口：先杀整个进程树再等一小段，等不到也放行——继续等就还是无界阻塞。
+        _kill_process_tree(proc)
         try:
             proc.wait(timeout=GATE_KILL_GRACE_SECONDS)
         except subprocess.TimeoutExpired:
@@ -706,7 +735,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  [FAIL] {msg}")
         print("  有告警被吞掉，请先修根因，不得加 filterwarnings 压制。")
         print("=" * 72)
-        return 1
+        # M-18：pytest 超时属于「没跑成」而非「跑红」，按文件头契约归 rc=2
+        return 2 if msg.startswith("pytest 超过") else 1
     print("提醒：完成定义第 1 步还需 scripts/check_coverage.py + basedpyright。")
     print("=" * 72)
     return 0

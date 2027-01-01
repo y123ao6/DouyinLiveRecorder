@@ -151,13 +151,15 @@ class TestUpdateFile:
         assert config_io.update_file(str(url_config), URL_A, URL_B) == URL_A
         assert _read_text(url_config) == ""
 
-    def test_read_failure_restores_snapshot(self, url_config: Path, monkeypatch: MonkeyPatch) -> None:
+    def test_read_failure_does_not_overwrite_disk_with_stale_snapshot(
+        self, url_config: Path, monkeypatch: MonkeyPatch
+    ) -> None:
+        # M-27：读失败是「没跑成」负信号，不得用可能落后的快照（外部编辑器新写入会被回滚）覆写磁盘
         main.ini_URL_content = f"{URL_B}\n"
         monkeypatch.setattr(main, "text_encoding", "utf-8-sig")
-        # BOM 后紧跟非法 UTF-8 字节：严格解码必失败，走到「用快照恢复」这条降级分支
         url_config.write_bytes(b"\xef\xbb\xbf\xff\xfe\xfd")
         assert config_io.update_file(str(url_config), URL_A, URL_B) == URL_A
-        assert _read_text(url_config) == f"{URL_B}\n", "读取失败须回滚到快照而非清空"
+        assert url_config.read_bytes() == b"\xef\xbb\xbf\xff\xfe\xfd", "读失败不得改写原文件"
 
     def test_read_failure_without_snapshot_leaves_file_intact(self, url_config: Path) -> None:
         url_config.write_bytes(b"\xef\xbb\xbf\xff\xfe\xfd")

@@ -339,6 +339,14 @@ def send_email(
         t_apart = MIMEText(content, "plain", "utf-8")
         message.attach(t_apart)
 
+        email_host = str(email_host or "").strip()
+        # M-13：smptlib 不解析内嵌端口；配置允许 host:port 写法时在消费点拆开，避免把整串当主机名。
+        if email_host.count(":") == 1:
+            _host_part, _port_part = email_host.rsplit(":", 1)
+            if _port_part.isdigit():
+                email_host = _host_part
+                if not str(smtp_port or "").strip():
+                    smtp_port = _port_part
         if open_ssl:
             try:
                 port = int(smtp_port) if smtp_port else 465

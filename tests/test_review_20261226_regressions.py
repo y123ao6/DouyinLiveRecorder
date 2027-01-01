@@ -72,11 +72,16 @@ async def test_s01_official_platform_host_still_carries_cookie(monkeypatch: pyte
 
 
 async def test_s01_async_req_entry_rejects_internal_target_before_sending(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fail_acquire(*args: object, **kwargs: object) -> object:
-        raise AssertionError("internal target must be rejected before client acquisition")
+    acquired: list[str] = []
 
-    monkeypatch.setattr(async_http, "_acquire_client", fail_acquire)
+    async def record_acquire(*args: object, **kwargs: object) -> object:
+        acquired.append("acquired")
+        raise RuntimeError("internal target must be rejected before client acquisition")
+
+    monkeypatch.setattr(async_http, "_acquire_client", record_acquire)
     assert await async_http.async_req("http://127.0.0.1:6379/") == ""
+    # 不能只断言返回空串（异常被 async_req 外层 except 吞掉也会返回 ""），必须断言根本没进获取客户端分支
+    assert acquired == [], "入口内网闸被拆除后仍会走到 _acquire_client"
 
 
 def test_m03_sync_http_strips_credentials_on_cross_origin_redirect(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -111,6 +116,15 @@ def test_m16_ico_without_payload_is_rejected() -> None:
     header = b"\x00\x00\x01\x00" + struct.pack("<H", 2)
     entries = struct.pack("<BBBBHHII", 16, 16, 0, 0, 1, 32, 0, 0) + struct.pack("<BBBBHHII", 0, 0, 0, 0, 1, 32, 0, 0)
     assert ui_icons.validate_icon_bytes(header + entries).code == "not_ico"
+    # 三子句各自的负样本：仅造零长负载只覆盖第一子句，后两子句被删仍会绿
+    for bytes_in_res, image_offset in ((32, 0), (32, 10000)):
+        bad_entries = struct.pack("<BBBBHHII", 16, 16, 0, 0, 1, 32, bytes_in_res, image_offset) + struct.pack(
+            "<BBBBHHII", 0, 0, 0, 0, 1, 32, 32, 38
+        )
+        payload = b"x" * 64
+        assert ui_icons.validate_icon_bytes(header + bad_entries + payload).code == "not_ico", (
+            f"bytes_in_res={bytes_in_res} image_offset={image_offset} 应被负载边界校验拒绝"
+        )
 
 
 def test_m18_ignore_files_cover_config_credentials_and_uploads() -> None:
@@ -200,12 +214,26 @@ def test_l05_stop_recording_vbs_guards_dictionary_add_and_taskkill_rc() -> None:
     assert "recorderList.Exists(pid)" in text
     assert "allFfmpeg.Exists(pid)" in text
     assert "ffmpegList.Exists(pid)" in text
-    assert "failedCount" in text
+    # 断言完整可执行语句，而不是只查变量名存在（删掉累加/告警分支仍会满足）
+    assert "If rc <> 0 And rc <> 128 Then failedCount = failedCount + 1" in text
+    assert "If failedCount > 0 Then" in text
     assert 'rc = objShell.Run("taskkill /f /t /im " & imageName, 0, True)' in text
 
 
 def test_l06_precommit_excludes_pinned_javascript_and_retry_skips_final_sleep() -> None:
-    pre = (ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")
-    assert pre.count("src/javascript/") >= 2, "trailing-whitespace / end-of-file-fixer 都须排除钉定 JS"
-    action = (ROOT / ".github" / "actions" / "retry" / "action.yml").read_text(encoding="utf-8")
-    assert 'if [ "$attempt" -lt "$RETRY_ATTEMPTS" ]' in action
+    import yaml
+
+    pre = yaml.safe_load((ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
+    hooks = {hook["id"]: hook for repo in pre["repos"] for hook in repo.get("hooks", [])}
+    for hook_id in ("trailing-whitespace", "end-of-file-fixer"):
+        assert "src/javascript/" in str(hooks[hook_id].get("exclude", "")), (
+            f"{hook_id} 须排除字节钉定的 src/javascript/（只数整文件出现次数会被注释凑够）"
+        )
+    action = yaml.safe_load((ROOT / ".github" / "actions" / "retry" / "action.yml").read_text(encoding="utf-8"))
+    run_script = action["runs"]["steps"][0]["run"]
+    lines = run_script.splitlines()
+    if_idx = next(i for i, line in enumerate(lines) if 'if [ "$attempt" -lt "$RETRY_ATTEMPTS" ]; then' in line)
+    else_idx = next(i for i in range(if_idx + 1, len(lines)) if lines[i].strip() == "else")
+    assert any(line.strip() == 'sleep "$wait_seconds"' for line in lines[if_idx + 1 : else_idx]), (
+        "sleep 必须位于非末次重试的 if 分支内"
+    )

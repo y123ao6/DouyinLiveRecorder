@@ -174,8 +174,10 @@ class ProxyInfo:
 
             ip_pattern = r"^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$"
             if not re.match(ip_pattern, self.ip):
+                # 内网/容器常见单标签代理主机名（http://proxy:8080）须放行，否则启用判定与取值矛盾
+                single_label = re.match(r"^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$", self.ip)
                 domain_pattern = r"^([a-zA-Z0-9][a-zA-Z0-9\-]{0,61}[a-zA-Z0-9]\.)+[a-zA-Z]{2,}$"
-                if not re.match(domain_pattern, self.ip):
+                if not single_label and not re.match(domain_pattern, self.ip):
                     raise ValueError("Invalid IP address or domain format")
 
 
@@ -340,15 +342,23 @@ class ProxyDetector:
             scheme, hostport = cls._split_scheme(raw)
             ip, port, user, password = cls._split_host_port(hostport)
             if ip and port:
-                return ProxyInfo(ip, port, user, password, scheme)
+                try:
+                    return ProxyInfo(ip, port, user, password, scheme)
+                except ValueError:
+                    # M-15：坏候选（单标签主机名/非法端口）继续尝试后续环境变量，
+                    # 不阻断 all_proxy 等合法回退候选。
+                    continue
         return ProxyInfo()
 
     def _is_proxy_enabled_linux(self) -> bool:
-        # 与 _get_proxy_info_linux 同源判定（同一份候选集合），口径必须是「解析出 ip+port 才算有
-        # 代理」：原先只判环境变量非空，无端口的代理写法会出现「面板显示有代理、实际直连」的矛盾。
+        # 与 _get_proxy_info_linux 同源判定：能否构造出有效 ProxyInfo 才是唯一口径。
         for raw in self._linux_proxy_values():
             _scheme, hostport = self._split_scheme(raw)
-            ip, port, _user, _password = self._split_host_port(hostport)
+            ip, port, user, password = self._split_host_port(hostport)
             if ip and port:
+                try:
+                    _ = ProxyInfo(ip, port, user, password, _scheme)
+                except ValueError:
+                    continue
                 return True
         return False

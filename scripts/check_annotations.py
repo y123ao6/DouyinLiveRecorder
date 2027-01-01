@@ -353,7 +353,7 @@ def strip_js_comments(src: str, *, line_comments: bool = True) -> list[str]:
             buf.append(char)
             i += 1
             continue
-        if char == "/" and (prev_sig == "" or prev_sig in regex_prefix):
+        if char == "/" and (prev_sig == "" or prev_sig in regex_prefix or _prev_token_is_regex_prefix(src, i)):
             in_regex = True
             in_class = False
             buf.append(char)
@@ -372,11 +372,38 @@ def strip_js_comments(src: str, *, line_comments: bool = True) -> list[str]:
     return result
 
 
+_JS_REGEX_PREFIX_KEYWORDS = frozenset(
+    {"return", "throw", "case", "typeof", "void", "delete", "in", "of", "yield", "await", "else", "do", "new"}
+)
+
+
+def _prev_token_is_regex_prefix(src: str, idx: int) -> bool:
+    # M-24：`return /[//]/` 的正则起点前是完整关键字而非标点；只看前一个字符会把正则误判成除法，
+    # 随后正则字符类里的 // 被当单行注释吞到行尾，逻辑改动可被判「只改注释」。
+    j = idx - 1
+    while j >= 0 and src[j].isspace():
+        j -= 1
+    if j >= 0 and (src[j].isalnum() or src[j] in "_$"):
+        end = j
+        while j >= 0 and (src[j].isalnum() or src[j] in "_$"):
+            j -= 1
+        return src[j + 1 : end + 1] in _JS_REGEX_PREFIX_KEYWORDS
+    return False
+
+
 def strip_html_comments(src: str) -> list[str]:
-    # 剥离 HTML 的 <!-- --> 注释，返回有效代码行序列
+    # 剥离 HTML 的 <!-- --> 注释，返回有效代码行序列。
+    # M-24：<script>/<textarea> 内的 `<!--` 可能是 JS 字符串字面量，不能按 HTML 注释整段删除。
     import re
 
-    without_comments = re.sub(r"<!--.*?-->", "", src, flags=re.S)
+    parts = re.split(r"(<script\b[^>]*>.*?</script>|<textarea\b[^>]*>.*?</textarea>)", src, flags=re.I | re.S)
+    rebuilt: list[str] = []
+    for idx, part in enumerate(parts):
+        if idx % 2 == 1:
+            rebuilt.append(part)
+        else:
+            rebuilt.append(re.sub(r"<!--.*?-->", "", part, flags=re.S))
+    without_comments = "".join(rebuilt)
     return [line.strip() for line in without_comments.splitlines() if line.strip()]
 
 

@@ -731,13 +731,18 @@ _utils_local_write_lock = threading.RLock()
 
 
 def _url_config_write_lock() -> threading.RLock:
+    # M-33：只读取已装载的 main 模块（不触发 import main 顶层副作用）；未装载时直接取
+    # web_config 单锁事实源（与 main.file_update_lock 同一对象）。
+    main_module = sys.modules.get("main")
+    if main_module is not None:
+        lock = getattr(main_module, "file_update_lock", None)
+        if lock is not None:
+            return cast("threading.RLock", lock)
     try:
-        import main as _main
-    except ImportError:  # pragma: no cover - 仅在 main 不可导入的独立脚本环境发生
+        from src import web_config as _web_config
+    except ImportError:  # pragma: no cover - 仅在独立脚本环境发生
         return _utils_local_write_lock
-    # main.py 顶部已把 __main__ 注册为 sys.modules["main"]，故这里不会二次执行入口脚本；
-    # 属性缺失只可能出现在极早期（main 正在执行、尚未定义该锁）→ 同样退化为本地锁。
-    return cast("threading.RLock", getattr(_main, "file_update_lock", _utils_local_write_lock))
+    return cast("threading.RLock", getattr(_web_config, "_config_write_lock", _utils_local_write_lock))
 
 
 def update_config(file_path: str | Path, section: str, key: str, new_value: str) -> None:
@@ -1163,7 +1168,11 @@ _SECRET_HEADER_RE = re.compile(
 # ③（CODE_REVIEW_2026-10-21）：值段原只认 `"字符串"`，平台以**数值**下发凭据（`{"ms_token": 12345}`、
 # `{"token": 123}`、`{"sign": 1}`）时整条逃逸——报告实测三条语料全部原样返回。现值段扩为
 # 字符串 / 数字（含负数与小数）/ true / false / null，与 JSON 标量全集对齐。
-_SECRET_JSON_RE = re.compile(r'(?i)("(?:' + _SECRET_KEY_ALT + r')"\s*:\s*)("[^"]*"|-?\d+(?:\.\d+)?|true|false|null)')
+_SECRET_JSON_RE = re.compile(
+    r'(?i)("(?:' + _SECRET_KEY_ALT + r')"\s*:\s*)("(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?|true|false|null)'
+)
+# 键名用 \uXXXX 转义（如 "\u0074oken"）时上面的字面量匹配不到：先解析 JSON 字符串键再走同一套词表。
+_SECRET_JSON_PAIR_RE = re.compile(r'"((?:\\.|[^"\\])*)"(\s*:\s*)("(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?|true|false|null)')
 # 形态四：ini 行 `键 = 值`（config.ini 的 [Cookie]/[Authorization]/[账号密码] 正是「键 空格 = 空格 值」）。
 # ①（CODE_REVIEW_2026-10-21）：前三种形态都要求值紧跟在 `=`/`:` 之后或值被引号包住，而 ini 行的
 # 值常含空格（`Authorization = Bearer xxx`）且后面直接到行尾 → 原实现整体逃逸。此处**只按行**抹到行尾：
@@ -1179,8 +1188,47 @@ _SECRET_INI_LINE_RE = re.compile(
 # （sign + 尾缀 "ed"）会被误抹，破坏 tests/test_utils.py 反向棘轮（test_lookalike_keys_are_not_swallowed）。
 # 代理凭据：scheme://user:pass@host 与无 scheme 的 user:pass@host:port（配置项「代理地址」允许两种
 # 写法，后者要过 handle_proxy_addr 才补前缀，故日志里常是裸串）
-_PROXY_CREDENTIAL_RE = re.compile(r"(?i)(://)[^/@\s]+@")
-_BARE_PROXY_CREDENTIAL_RE = re.compile(r"(?i)(?<![/\w.])[^\s/:@\"']+:[^\s/@\"']+@")
+_PROXY_CREDENTIAL_RE = re.compile(r"(?i)(://)[^/?#\s]*@")
+# 左段纯数字（时间戳 10:20@example.com）不算代理账密；带非数字 user:pass@host 才抹
+_BARE_PROXY_CREDENTIAL_RE = re.compile(r"(?i)(?<![/\w.])(?!\d+:)[^\s/:@\"']+:[^\s/@\"']+@")
+# Cookie / Set-Cookie 头按整行逐分号段掩值：通用头正则值段遇 ; 即停，Cookie 第二段起会明文残留
+_COOKIE_HEADER_RE = re.compile(r"(?im)^(\s*(?:set-)?cookie\s*:\s*)([^\r\n]*)$")
+
+
+def _mask_cookie_header(text: str) -> str:
+    def _repl(match: re.Match[str]) -> str:
+        prefix, raw = match.group(1), match.group(2)
+        parts = raw.split(";")
+        masked_parts: list[str] = []
+        for part in parts:
+            if "=" in part:
+                name, _, _value = part.partition("=")
+                masked_parts.append(f"{name}=***")
+            else:
+                masked_parts.append(part)
+        return prefix + ";".join(masked_parts)
+
+    return _COOKIE_HEADER_RE.sub(_repl, text)
+
+
+def _mask_escaped_json_keys(text: str) -> str:
+    import json
+
+    def _repl(match: re.Match[str]) -> str:
+        key_raw, sep, value_raw = match.group(1), match.group(2), match.group(3)
+        if "\\u" not in key_raw:
+            return match.group(0)
+        try:
+            decoded = json.loads('"' + key_raw + '"')
+        except Exception:
+            return match.group(0)
+        if not isinstance(decoded, str):
+            return match.group(0)
+        if _SECRET_JSON_RE.match('"' + decoded.replace('"', "") + '": 0') is None:
+            return match.group(0)
+        return f'"{key_raw}"{sep}***'
+
+    return _SECRET_JSON_PAIR_RE.sub(_repl, text)
 
 
 def mask_credentials(text: str) -> str:
@@ -1194,8 +1242,10 @@ def mask_credentials(text: str) -> str:
     masked = _PROXY_CREDENTIAL_RE.sub(r"\1***@", text)
     masked = _BARE_PROXY_CREDENTIAL_RE.sub("***@", masked)
     # JSON 形态已改为「两段捕获」（值段不再单独捕获闭合引号），替换串随之从 \1***\3 变为 \1***。
+    masked = _mask_escaped_json_keys(masked)
     masked = _SECRET_JSON_RE.sub(r"\1***", masked)
     masked = _SECRET_HEADER_RE.sub(r"\1***", masked)
+    masked = _mask_cookie_header(masked)
     masked = _SECRET_QUERY_RE.sub(r"\1***", masked)
     masked = _SECRET_ENCODED_QUERY_RE.sub(r"\1***", masked)
     # ①：ini 行兜底放最后——它按「行」整段抹到行尾，必须在前三形态把行内 key=value 处理完之后

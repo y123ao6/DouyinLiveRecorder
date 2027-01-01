@@ -47,6 +47,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import configparser
+import hashlib
 import inspect
 import json
 import os
@@ -55,7 +56,7 @@ import secrets
 import threading
 import time
 from collections import deque
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import cast
 
@@ -255,10 +256,37 @@ _STATUS_STREAM_MAX_ACTIVE = 8
 _status_stream_active = 0
 _STATUS_STREAM_LOCK = threading.Lock()
 
-# token 存储：{token: expiry_timestamp}
-_tokens: dict[str, float] = {}
+# token 存储：{token: (expiry_timestamp, password_fingerprint, config_file)}
+_tokens: dict[str, tuple[float, str, str]] = {}
 # 保护 _tokens 并发访问的锁（login 写入、middleware 查询、密码变更时 clear 均需持锁）
 _tokens_lock = threading.Lock()
+
+
+def _token_binding(config_file: str, cfg: Mapping[str, object]) -> tuple[str, str]:
+    # M-10：token 绑定当前口令哈希指纹与所属配置文件，外部改密/跨实例共享时旧 token 即失效。
+    pwd = str(cfg.get("web_password", "") or "")
+    return hashlib.sha256(pwd.encode("utf-8")).hexdigest(), os.path.abspath(config_file)
+
+
+# 状态流响应的并发计数（M-12）：计数释放挂在 ASGI 响应外层，不依赖未启动生成器内部 finally。
+class _CountedStreamingResponse(StreamingResponse):
+    def __init__(self, content: AsyncGenerator[str, None], *, on_close: Callable[[], None], **kwargs: object) -> None:
+        super().__init__(content, **kwargs)  # type: ignore[arg-type]
+        self._on_close = on_close
+        self._released = False
+
+    def _release(self) -> None:
+        if not self._released:
+            self._released = True
+            self._on_close()
+
+    async def __call__(self, scope: object, receive: object, send: object) -> None:
+        try:
+            await super().__call__(scope, receive, send)  # type: ignore[arg-type]
+        finally:
+            self._release()
+
+
 # WD-06：保护 _web_cfg_cache 的锁（见 _read_web_config_cached）
 _web_cfg_cache_lock = threading.Lock()
 
@@ -677,8 +705,16 @@ def create_app(
             if auth.startswith("Bearer "):
                 token = auth[7:]
                 with _tokens_lock:
-                    exp = _tokens.get(token)
-                    valid = exp is not None and exp > time.time()
+                    entry = _tokens.get(token)
+                if entry is not None:
+                    exp, pwd_fp, cfg_path = entry
+                    want_fp, want_path = _token_binding(cast(str, request.app.state.config_file), cfg)
+                    valid = exp > time.time() and cfg_path == want_path
+                    # 配置快照缺 web_password（精简替身）时只校验有效期与所属实例
+                    if valid and "web_password" in cfg:
+                        valid = pwd_fp == want_fp
+                else:
+                    valid = False
                 if valid:
                     response = await call_next(request)
                 else:
@@ -786,8 +822,9 @@ def create_app(
         # 否则前端按配置值算的到期倒计时与实际令牌寿命不一致。
         expires_in = _clamp_token_expiry(cfg["web_token_expiry"])
         expiry = time.time() + expires_in
+        pwd_fp, cfg_path = _token_binding(cast(str, app.state.config_file), cast(dict[str, object], cfg))
         with _tokens_lock:
-            _tokens[token] = expiry
+            _tokens[token] = (expiry, pwd_fp, cfg_path)
         return {"token": token, "expires_in": expires_in}
 
     @_route(app, ["POST"], "/api/logout")
@@ -846,31 +883,31 @@ def create_app(
             _status_stream_active += 1
 
         async def event_gen() -> AsyncGenerator[str, None]:
-            global _status_stream_active
-            try:
-                consecutive_errors = 0
-                while True:
-                    if await request.is_disconnected():
+            consecutive_errors = 0
+            while True:
+                if await request.is_disconnected():
+                    return
+                # 39：与 /api/status 共用同一份带 TTL 的单飞快照——
+                # 每个 SSE 连接各自去抢 record_state_lock + shutil.disk_usage 会把「一个
+                # 慢请求停摆一个面板」放大成「一个慢请求停摆所有连接」；
+                # 且失败时只推固定 error code，内部异常原文（绝对路径/Errno）不再进 data 帧。
+                snapshot, _stale = await _get_status_snapshot()
+                if _STATUS_ERROR_CODE in snapshot:
+                    consecutive_errors += 1
+                    yield f"data: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
+                    if consecutive_errors >= _MAX_CONSECUTIVE_ERRORS:
                         return
-                    # 39：与 /api/status 共用同一份带 TTL 的单飞快照——
-                    # 每个 SSE 连接各自去抢 record_state_lock + shutil.disk_usage 会把「一个
-                    # 慢请求停摆一个面板」放大成「一个慢请求停摆所有连接」；
-                    # 且失败时只推固定 error code，内部异常原文（绝对路径/Errno）不再进 data 帧。
-                    snapshot, _stale = await _get_status_snapshot()
-                    if _STATUS_ERROR_CODE in snapshot:
-                        consecutive_errors += 1
-                        yield f"data: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
-                        if consecutive_errors >= _MAX_CONSECUTIVE_ERRORS:
-                            return
-                    else:
-                        consecutive_errors = 0
-                        yield f"data: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
-                    await asyncio.sleep(2)
-            finally:
-                with _STATUS_STREAM_LOCK:
-                    _status_stream_active -= 1
+                else:
+                    consecutive_errors = 0
+                    yield f"data: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
+                await asyncio.sleep(2)
 
-        return StreamingResponse(event_gen(), media_type="text/event-stream")
+        def _release_status_stream() -> None:
+            global _status_stream_active
+            with _STATUS_STREAM_LOCK:
+                _status_stream_active = max(0, _status_stream_active - 1)
+
+        return _CountedStreamingResponse(event_gen(), on_close=_release_status_stream, media_type="text/event-stream")
 
     @_route(app, ["POST"], "/api/recording/toggle")
     def toggle_recording(req: RecordingToggle) -> dict[str, object]:
@@ -1312,11 +1349,8 @@ def create_app(
         # strip 后的值；写入侧若用原文哈希，设置「首尾带空格」的口令后所有 reauth 永远 403，
         # 认证配置经面板永久自锁、只能手改文件。
         if is_web_section and key_norm == "web_password" and value.strip():
-            normalized_password = value.strip()
-            if not is_hashed_web_password(normalized_password):
-                value = hash_web_password(normalized_password)
-            else:
-                value = normalized_password
+            # M-09：一律按明文口令哈希；不再凭前缀猜「已是哈希」，否则畸形前缀值会自锁登录与 reauth。
+            value = hash_web_password(value.strip())
         # 持引擎配置锁写 config.ini，避免与主循环热加载读/其他 Web 写并发交错
         import main as _main
 
@@ -1573,7 +1607,7 @@ def _purge_expired_tokens() -> None:
     # 清除过期 token；自行加锁（调用方可能来自中间件，不再要求外部持锁）。
     now = time.time()
     with _tokens_lock:
-        expired = [t for t, exp in _tokens.items() if exp <= now]
+        expired = [t for t, entry in _tokens.items() if entry[0] <= now]
         for t in expired:
             _ = _tokens.pop(t, None)
 

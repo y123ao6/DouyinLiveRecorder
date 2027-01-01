@@ -215,8 +215,15 @@ class _HopGuardRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req: urllib.request.Request, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
         reason = _untrusted_stream_target_reason(newurl)
         if reason is not None:
-            raise urllib.error.URLError(f"重定向目标不可信({reason}): {newurl}")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+            raise urllib.error.URLError(f"重定向目标不可信({reason}): {strip_query(newurl)}")
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        # M-52：跨源跳转须剥凭据头（urllib 只自动剔 content-length/content-type 等），
+        # 否则带 Cookie 拉取清单时 302 到第三方域会把平台会话外带。
+        if new_req is not None and not _same_origin_lite(req.full_url, new_req.full_url):
+            for name in list(new_req.headers):
+                if name.lower() in _CROSS_ORIGIN_STRIP_HEADERS:
+                    del new_req.headers[name]
+        return new_req
 
 
 _HTTP_ONLY_HANDLERS: tuple[type[urllib.request.BaseHandler], ...] = (
@@ -269,6 +276,11 @@ def http_request(
     # M-13：url 内嵌前经 strip_query——异常对象会被上层原样写进日志（流地址校验
     # 异常路径等），完整 URL 含 wsSecret/anti_code 等签名 token，明文落盘违反「写入日志前必须
     # 脱敏」红线；保留 host+path 已足够定位。
+    # S-02：入口先过协议/内网闸，命中即抛、一个字节都不发出（_build_opener 的重定向守卫
+    # 只覆盖后续跳，管不到首次请求目标本身）。
+    reason = _untrusted_stream_target_reason(url)
+    if reason is not None:
+        raise RuntimeError(f"目标地址不可信({reason}) | url={strip_query(url)}")
     req = urllib.request.Request(url, data=data, headers=headers or {})
     try:
         with _build_opener(proxy).open(req, timeout=timeout) as resp:
@@ -309,6 +321,9 @@ def http_probe(
     # 探针请求：只取状态码与响应头，不读 body(避免把直播流下载下来)。
     # 4xx/5xx 的 HTTPError 同样返回 ProbeResult(HTTPError 自带响应头)——斗鱼 hw CDN 对
     # HEAD 回 405+text/html，丢失响应头会让 content-type 启发式失效。
+    reason = _untrusted_stream_target_reason(url)
+    if reason is not None:
+        raise RuntimeError(f"目标地址不可信({reason}) | url={strip_query(url)}")
     req = urllib.request.Request(url, method=method, headers=headers or {})
     try:
         with _build_opener(proxy).open(req, timeout=timeout) as resp:
@@ -340,7 +355,9 @@ def host_of(url: str) -> str:
     # 无统计意义的零散熔断桶。
     try:
         tail = url.split("://", 1)[-1]
-        host = tail.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].lower()
+        authority = tail.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+        # M-54：剥 userinfo（user:pass@host），避免口令进入熔断 key 与日志
+        host = authority.rsplit("@", 1)[-1].lower()
         return host or "unknown"
     except Exception:
         return "unknown"
@@ -360,8 +377,37 @@ def dig(obj: Any, *keys: Any, default: Any = None) -> Any:
 
 
 def strip_query(url: str) -> str:
-    # 去掉 URL 的 query 部分(用于日志脱敏与退避键)。
-    return url.split("?", 1)[0]
+    # 去掉 URL 的 query 部分并剥 userinfo(用于日志脱敏与退避键)。
+    head = url.split("?", 1)[0]
+    if "://" in head:
+        scheme, rest = head.split("://", 1)
+        authority, sep, tail = rest.partition("/")
+        authority = authority.rsplit("@", 1)[-1]
+        return f"{scheme}://{authority}{sep}{tail}"
+    return head
+
+
+_CROSS_ORIGIN_STRIP_HEADERS = frozenset(
+    {"cookie", "authorization", "proxy-authorization", "x-api-key", "xy-common-params"}
+)
+
+
+def _same_origin_lite(base_url: str, other_url: str) -> bool:
+    # 同源比较（scheme + 归一主机 + 默认端口归一），供跨源重定向剥头判据使用。
+    try:
+        a = urllib.parse.urlsplit(base_url)
+        b = urllib.parse.urlsplit(other_url)
+    except ValueError:
+        return False
+    if a.scheme.lower() != b.scheme.lower():
+        return False
+    a_host = (a.hostname or "").rstrip(".").lower()
+    b_host = (b.hostname or "").rstrip(".").lower()
+    if not a_host or a_host != b_host:
+        return False
+    a_port = a.port or (443 if a.scheme.lower() == "https" else 80)
+    b_port = b.port or (443 if b.scheme.lower() == "https" else 80)
+    return a_port == b_port
 
 
 # --- 不可信流地址候选的协议/目标判定 ---
@@ -1034,7 +1080,7 @@ def resolve_huya(url: str, proxy: str | None = None, cookies: str = "") -> Strea
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.8",
     }
-    if cookies:
+    if cookies and _host_in_family(url, "huya.com"):
         headers["Cookie"] = cookies
     # 主路径失败原因必须与"主播未开播"严格区分：若页面因代理/网络/状态码取不到，
     # 兜底接口会把它静默掩盖成"未开播"，真实故障再也无法定位(实测 502 即此形态)。
@@ -1307,11 +1353,32 @@ class PlatformResolver(Protocol):
 
 
 PLATFORM_RULES: list[tuple[str, str, PlatformResolver]] = [
-    (r"live\.douyin\.com|douyin\.com/[0-9]", "抖音直播", resolve_douyin),
-    (r"huya\.com", "虎牙直播", resolve_huya),
-    (r"live\.bilibili\.com", "B站直播", resolve_bilibili),
-    (r"douyu\.com", "斗鱼直播", resolve_douyu),
+    (r"(?:^|\.)douyin\.com$", "抖音直播", resolve_douyin),
+    (r"(?:^|\.)huya\.com$", "虎牙直播", resolve_huya),
+    (r"(?:^|\.)live\.bilibili\.com$", "B站直播", resolve_bilibili),
+    (r"(?:^|\.)douyu\.com$", "斗鱼直播", resolve_douyu),
 ]
+
+
+def _url_host(url: str) -> str:
+    try:
+        return (urllib.parse.urlsplit(url).hostname or "").rstrip(".").lower()
+    except ValueError:
+        return ""
+
+
+def _host_in_family(url: str, domain: str) -> bool:
+    host = _url_host(url)
+    return host == domain or host.endswith("." + domain)
+
+
+def _platform_rule_matches(pattern: str, url: str) -> bool:
+    # S-02：平台分派只匹配主机名（锚定域后缀），禁止对整条 URL（含 path/query）做子串搜索，
+    # 否则 127.0.0.1/x/huya.com 之类地址会被判成虎牙并带着用户 Cookie 请求该地址。
+    host = _url_host(url)
+    if not host:
+        return False
+    return re.search(pattern, host, re.I) is not None
 
 
 def platform_of(url: str) -> str:
@@ -1320,7 +1387,7 @@ def platform_of(url: str) -> str:
     # 而解析请求本身就需要携带 Cookie，否则会形成「先解析才知道平台、但解析需要
     # 平台 Cookie」的死锁 —— 原实现的等价缺陷是按空平台取 Cookie，恒取不到。
     for pattern, name, _fn in PLATFORM_RULES:
-        if re.search(pattern, url, re.I):
+        if _platform_rule_matches(pattern, url):
             return name
     return ""
 
@@ -1328,7 +1395,7 @@ def platform_of(url: str) -> str:
 def dispatch(url: str, proxy: str | None = None, cookies: str = "") -> StreamInfo:
     # 按 URL 分派到平台解析器；未知平台返回带 error 的 StreamInfo(不抛异常)。
     for pattern, _name, fn in PLATFORM_RULES:
-        if re.search(pattern, url, re.I):
+        if _platform_rule_matches(pattern, url):
             try:
                 return fn(url, proxy=proxy, cookies=cookies)
             except Exception as e:
@@ -1434,14 +1501,52 @@ def clear_probe_reject(url: str, platform: str) -> None:
         _probe_reject_until.pop(_probe_key(url), None)
 
 
+# M-53：公共后缀表（逐字回灌 src/stream_select.py 的 _TWO_LEVEL_PUBLIC_SUFFIXES）——
+# 末两段是公共后缀时注册域须退到前三段，否则 cdn.a.com.cn 与 evil.b.com.cn 会都被当成 com.cn。
+_TWO_LEVEL_PUBLIC_SUFFIXES = frozenset(
+    "ac.cn com.cn edu.cn gov.cn net.cn org.cn "
+    "co.kr ne.kr or.kr re.kr pe.kr go.kr "
+    "co.uk org.uk ac.uk gov.uk me.uk ltd.uk plc.uk net.uk sch.uk "
+    "com.br net.br org.br gov.br edu.br "
+    "com.tw net.tw org.tw idv.tw "
+    "com.hk net.hk org.hk edu.hk gov.hk "
+    "co.jp ne.jp or.jp ac.jp go.jp "
+    "com.sg net.sg org.sg edu.sg "
+    "com.my net.my org.my "
+    "co.th in.th or.th ac.th "
+    "com.vn net.vn org.vn "
+    "co.id or.id ac.id web.id "
+    "com.ph net.ph org.ph "
+    "com.au net.au org.au edu.au gov.au "
+    "co.nz net.nz org.nz "
+    "co.in net.in org.in firm.in "
+    "com.tr net.tr org.tr "
+    "com.ar com.mx com.co com.pe com.ve com.ec com.uy com.py com.bo "
+    "co.za org.za web.za "
+    "com.ua com.ru com.pl com.de "
+    "com.es com.pt com.it com.fr "
+    "com.sa com.ae com.eg "
+    "co.il com.pk com.bd com.np com.lk "
+    "com.ng co.ke co.tz "
+    "com.kw com.qa com.om com.bh com.jo com.lb "
+    "com.cy com.gr com.hr com.ro com.cz com.sk com.hu com.bg com.rs "
+    "com.mt com.is com.lu com.be com.nl com.at com.ch "
+    "com.se com.no com.dk com.fi com.ie".split()
+)
+
+
 def _registrable_domain_lite(host: str) -> str:
-    # 近似注册域（末两段），仅用于派生跳的 Cookie 裁决（主线 src/stream_select.py
-    # _registrable_domain 同判据）；IP 字面量与双段主机返回空串（不成域、只认精确相等）。
+    # 近似注册域（末两段，公共后缀含两段时再多取一段），仅用于派生跳的 Cookie 裁决
+    # （主线 src/stream_select.py _registrable_domain 同判据）；IP 字面量与双段主机返回空串。
     if _parse_ip_literal(host) is not None or ":" in host:
         return ""
     labels = host.split(".")
     if len(labels) < 3:
         return ""
+    if ".".join(labels[-2:]) in _TWO_LEVEL_PUBLIC_SUFFIXES:
+        if len(labels) < 4:
+            return ""
+        return ".".join(labels[-3:])
     return ".".join(labels[-2:])
 
 
@@ -2277,7 +2382,7 @@ class Recorder:
         host = host_of(url)
         # 熔断预检：该 host 处于熔断态时跳过本轮，避免坏线路被无限重撞
         if not self.scheduler.allow(host):
-            warn(f"{host} 处于熔断状态，本轮跳过: {url}")
+            warn(f"{host} 处于熔断状态，本轮跳过: {strip_query(url)}")
             return False
 
         with self.scheduler.network_semaphore:
@@ -2285,7 +2390,7 @@ class Recorder:
             stream = dispatch(url, proxy=self.st.proxy or None, cookies=self.st.cookies.get(platform_of(url), ""))
 
         if stream.error:
-            warn(f"{stream.error} | {url}")
+            warn(f"{stream.error} | {strip_query(url)}")
             self.scheduler.record_failure(host)
             return False
         if not stream.is_live:
@@ -2370,7 +2475,7 @@ class Recorder:
                 self.record_once(url)
             except Exception as e:
                 # 单房间单轮异常不得中断该房间的后续监控
-                error(f"房间处理异常: {type(e).__name__}: {e} | {url}")
+                error(f"房间处理异常: {type(e).__name__}: {e} | {strip_query(url)}")
             if self.once:
                 break
             if self._stop.wait(self.st.loop_interval):

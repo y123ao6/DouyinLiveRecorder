@@ -80,10 +80,8 @@ def update_file(file_path: str, old_str: str, new_str: str, start_str: str | Non
                     get_error_line=_get_error_line(e),
                 )
             )
-            # 读取失败时用导入期快照恢复，避免整份 URL 配置被写成空文件
-            if main.ini_URL_content:
-                _ = _atomic_write_text(file_path, main.ini_URL_content)
-                return old_str
+            # M-27：读失败只返回负信号（old_str），绝不用可能落后的导入期快照覆写磁盘——
+            # 那会把外部编辑器刚保存的新房间配置整份回滚掉。
             return old_str
         if not file_data:
             return old_str
@@ -276,24 +274,17 @@ def read_config_value(
             config_parser.add_section("账号密码")
         return config_parser.get(section, option)
     except configparser.NoSectionError, configparser.NoOptionError:
-        # 兜底创建 section（白名单外的 section 直接 set 会抛 NoSectionError），
-        # 并持 file_update_lock 写回，避免与录制线程的 update_config 并发半写。
+        # M-27：缺键补写改为行级单键补写（持锁读最新磁盘、只追加缺失键），不得把调用方在锁外
+        # 构建的整份旧快照序列化写回——那会覆盖并发更新并清掉全部注释；锁外 add_section 也会并发抛
+        # DuplicateSectionError。
         with main.file_update_lock:
-            if section not in config_parser.sections():
-                config_parser.add_section(section)
-            config_parser.set(section, option, str(default_value))
-            # 写回失败（瞬时占用 / 并发进程 / 编辑器锁 / 只读挂载）只记 warning 并返回默认值，
-            # 不再抛出——否则「任何缺键 + 配置不可写」会让整个 app 在 import 阶段崩溃；
-            # 与 backup_file 的 best-effort 模式保持一致。
-            # 先在内存里完整序列化、成功后才落盘：键名含 = / : 等 configparser 分隔符时
-            # write() 抛 InvalidWriteError（Python 3.14 起），直接写文件会把配置截断损坏。
-            # 失败时回滚内存态，避免坏键滞留解析器让后续缺键写回连环失败。
             try:
-                buffer = io.StringIO()
-                config_parser.write(buffer)
-                # 原 open(...,"w") 的 truncate+write 非原子；原子写失败同样要回滚刚 set 进去的默认值
-                if not _atomic_write_text(main.config_file, buffer.getvalue()):
-                    _ = config_parser.remove_option(section, option)
+                from src import web_config
+
+                _ = web_config.update_or_append_config_line(main.config_file, section, option, str(default_value))
+                if section not in config_parser.sections():
+                    config_parser.add_section(section)
+                config_parser.set(section, option, str(default_value))
             except (OSError, configparser.Error) as e:
                 logger.warning(
                     i18n.tr(
@@ -304,7 +295,6 @@ def read_config_value(
                         e=e,
                     )
                 )
-                _ = config_parser.remove_option(section, option)
         return str(default_value)
 
 
@@ -419,19 +409,24 @@ def _redact_ini_secrets(text: str) -> str:
     out_lines: list[str] = []
     current_section: str | None = None
     current_key_masked = False
+    prev_key_indent: int | None = None
     for raw_line in text.splitlines(keepends=True):
         stripped = raw_line.strip()
         if stripped.startswith("[") and stripped.endswith("]"):
             current_section = stripped[1:-1].strip()
             current_key_masked = False
+            prev_key_indent = None
             out_lines.append(raw_line)
             continue
         if current_section is None or not stripped or stripped.startswith(("#", ";")):
+            if not stripped:
+                prev_key_indent = None
             out_lines.append(raw_line)
             continue
         eol = "\r\n" if raw_line.endswith("\r\n") else ("\n" if raw_line.endswith("\n") else "")
-        # 缩进行是上一条键的续行（configparser 语义）：敏感键的续行只保留缩进并抹值。
-        if raw_line[:1].isspace():
+        leading_indent = len(raw_line) - len(raw_line.lstrip(" \t"))
+        # 缩进行只有在「存在上一条键且缩进严格更深」时才是续行；节首缩进键按普通键走脱敏分支（M-28）。
+        if raw_line[:1].isspace() and prev_key_indent is not None and leading_indent > prev_key_indent:
             if current_key_masked:
                 indent = raw_line[: len(raw_line) - len(raw_line.lstrip())]
                 out_lines.append(f"{indent}***{eol}")
@@ -442,7 +437,9 @@ def _redact_ini_secrets(text: str) -> str:
         if not matched:
             out_lines.append(raw_line)
             current_key_masked = False
+            prev_key_indent = None
             continue
+        prev_key_indent = len(matched.group(1))
         key_text = matched.group(2).strip()
         items = section_items.get(current_section, {})
         resolved = items.get(key_text.lower())

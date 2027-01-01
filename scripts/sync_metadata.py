@@ -59,12 +59,32 @@ def _read_project() -> dict[str, Any]:
     # 单一事实源：pyproject.toml 的 [project] 段。
     try:
         data: dict[str, Any] = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, KeyError) as e:
         # 纯读路径兜底：读不出/解析不出时以 rc=2（没跑成，同 _RC_TIMEOUT 分档）
         # 明示「工具无法产出结论」，不得以 rc=1 + 裸栈冒充「元数据已漂移」——两者排障方向相反。
         print(f"ERROR: pyproject.toml 无法读取/解析（{type(e).__name__}: {e}）", file=sys.stderr)
         sys.exit(2)
     return cast("dict[str, Any]", data["project"])
+
+
+def _canonical_dep_name(req: str) -> str:
+    # 依赖名归一（小写/下划线转连字符/保留 extras 规范化排序），用于跨文件集合比对
+    raw = req.split(";", 1)[0].strip()
+    import re
+
+    matched = re.match(r"^([A-Za-z0-9_.-]+)(?:\[([^\]]*)\])?", raw)
+    if not matched:
+        return raw.lower()
+    name = matched.group(1).lower().replace("_", "-")
+    extras = matched.group(2)
+    if extras:
+        normalized_extras = ",".join(sorted(e.strip().lower() for e in extras.split(",") if e.strip()))
+        return f"{name}[{normalized_extras}]"
+    return name
+
+
+def _canonical_dep_set(reqs: tuple[str, ...] | list[str]) -> set[str]:
+    return {_canonical_dep_name(str(req)) for req in reqs if str(req).strip()}
 
 
 def _check_uv_lock(project: dict) -> bool:
@@ -90,6 +110,23 @@ def _check_uv_lock(project: dict) -> bool:
         print(f"  MISMATCH  uv.lock 版本 {roots[0].get('version')} != pyproject {project['version']}")
         return False
     print(f"  OK        uv.lock 版本 = {project['version']}")
+    # M-19：注释承诺「版本与依赖集合都必须等于 pyproject」——依赖集合漂移必须同样报错
+    lock_deps = roots[0].get("dependencies") or []
+    lock_names: set[str] = set()
+    for item in lock_deps:
+        if isinstance(item, dict) and item.get("name"):
+            name = str(item["name"]).lower().replace("_", "-")
+            extras = item.get("extra") or []
+            if extras:
+                name += "[" + ",".join(sorted(str(e).strip().lower() for e in extras)) + "]"
+            lock_names.add(name)
+    project_names = _canonical_dep_set(list(project.get("dependencies") or []))
+    if lock_names != project_names:
+        only_lock = sorted(lock_names - project_names)
+        only_py = sorted(project_names - lock_names)
+        print(f"  MISMATCH  uv.lock 依赖集合与 pyproject 不一致：仅 lock {only_lock}，仅 pyproject {only_py}")
+        return False
+    print("  OK        uv.lock 依赖集合与 pyproject 一致")
     return True
 
 
@@ -138,6 +175,20 @@ def _check_egg_info(project: dict) -> bool:
         print("  MISMATCH  egg-info 内嵌 README 与 README.md 不一致（须跑 python scripts/sync_metadata.py 重建）")
         return False
     print("  OK        egg-info 内嵌 README 与 README.md 一致")
+    # M-19：比对 Requires-Dist（仅运行时依赖，排除 extra == 标记行）与 pyproject dependencies
+    egg_deps = [
+        line.partition(":")[2].strip()
+        for line in text.splitlines()
+        if line.startswith("Requires-Dist:") and "extra ==" not in line
+    ]
+    project_names = _canonical_dep_set(list(project.get("dependencies") or []))
+    egg_names = _canonical_dep_set(egg_deps)
+    if egg_names != project_names:
+        only_egg = sorted(egg_names - project_names)
+        only_py = sorted(project_names - egg_names)
+        print(f"  MISMATCH  egg-info 依赖集合与 pyproject 不一致：仅 PKG-INFO {only_egg}，仅 pyproject {only_py}")
+        return False
+    print("  OK        egg-info 依赖集合与 pyproject 一致")
     return True
 
 

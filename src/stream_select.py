@@ -399,10 +399,12 @@ _PROBE_BODY_LIMIT = 65_536
 class _ProbeResponse:
     # 探针读取结果：只暴露判定与日志要用的三个字段。刻意不直接返回 httpx.Response——
     # 那会让调用方以为正文是全量（本函数的 text 可能是被上限截断过的）。
-    def __init__(self, status_code: int, headers: Mapping[str, str], text: str) -> None:
+    def __init__(self, status_code: int, headers: Mapping[str, str], text: str, url: str = "") -> None:
         self.status_code = status_code
         self.headers = headers
         self.text = text
+        # M-35：重定向后的最终落地 URL，供相对变体/分片解析与同域 Cookie 判定使用
+        self.url = url
 
 
 def _bounded_probe_get(
@@ -422,8 +424,9 @@ def _bounded_probe_get(
     # ③ 提前断开由 httpcore 丢弃，keepalive 配置未动；「只读状态码不读正文」已由
     #    _confirm_get_ok 跑在生产链路上。
     with client.stream("GET", url, headers=dict(headers), follow_redirects=True) as resp:
+        final_url = str(getattr(resp, "url", "") or "")
         if not read_body:
-            return _ProbeResponse(resp.status_code, resp.headers, "")
+            return _ProbeResponse(resp.status_code, resp.headers, "", final_url)
         chunks: list[bytes] = []
         total = 0
         for chunk in resp.iter_bytes():
@@ -433,10 +436,10 @@ def _bounded_probe_get(
                 break
         raw = b"".join(chunks)[:body_limit]
         if not raw:
-            return _ProbeResponse(resp.status_code, resp.headers, "")
+            return _ProbeResponse(resp.status_code, resp.headers, "", final_url)
         # 解码口径与改前读的 httpx Response.text 一致：charset 头优先、否则 utf-8、errors=replace
         encoding = resp.encoding or "utf-8"
-        return _ProbeResponse(resp.status_code, resp.headers, raw.decode(encoding, errors="replace"))
+        return _ProbeResponse(resp.status_code, resp.headers, raw.decode(encoding, errors="replace"), final_url)
 
 
 # ── 正文派生的第二跳请求（变体列表 / 媒体分片）的边界 ──────────────────────
@@ -721,6 +724,7 @@ def _probe_hls_segment(
         if resp.status_code != 200:
             return True  # 列表 GET 失败（HEAD/Range-GET 已通过）——不据此推翻，交由 ffmpeg
         text = resp.text or ""
+        media_url = resp.url or playlist_url
         # 正文经 _bounded_probe_get 有界读取；解析不出分片时仍走下方「维持列表可达」分支。
         # master playlist 跟随带宽最高的变体，最多两层（覆盖斗鱼 hw 的「变体→子列表」形态）。
         for _ in range(2):
@@ -744,11 +748,11 @@ def _probe_hls_segment(
             sub = _bounded_probe_get(
                 client,
                 variant_url,
-                _headers_for_derived_hop(playlist_url, variant_url, headers),
+                _headers_for_derived_hop(media_url, variant_url, headers),
             )
             if sub.status_code != 200:
                 return True  # 子列表取不到——保守，不下分片结论
-            media_url = variant_url
+            media_url = sub.url or variant_url
             text = sub.text or ""
         media_lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
         if not media_lines:
@@ -771,7 +775,7 @@ def _probe_hls_segment(
             )
             # 与变体派生跳同判据：安全闸拒绝判候选失败，抛内部异常以脱离 last_resort 放行。
             raise _DerivedHopRejected(seg_url, "媒体分片地址形态不合规/指向内网")
-        seg_headers = _headers_for_derived_hop(playlist_url, seg_url, headers)
+        seg_headers = _headers_for_derived_hop(media_url, seg_url, headers)
     except _DerivedHopRejected:
         # 安全拒绝必须先于通用兜底上抛：下面的 except Exception 会把它当「探测异常」并按
         # 「列表可达」处理（return True），正是本条要消灭的形态。
@@ -1306,6 +1310,12 @@ def select_source_url(
     # 放行——否则与「HLS 探针一次都不发」的配置语义冲突。
     record_url_is_hls = ".m3u8" in record_url_str.lower()
     record_url_enabled = bool(record_url_str) and (hls_effective_enabled or not record_url_is_hls)
+    h265_copy_ok = _h265_copy_format_supported()
+    # M-34：h265 可用性必须在算 has_fallback / last_resort 前收敛，否则唯一非 h265 候选
+    # 会被当作「还有 record_url 兜底」而失去末位放行资格。
+    if record_url_enabled and _is_h265(record_url_str) and not h265_copy_ok:
+        logger.warning(i18n.tr("record_url 含 h265 编码，且无 HLS/FLV 兜底可用"))
+        record_url_enabled = False
     hls_available = bool(hls_candidates)
     flv_available = bool(flv_candidates)
     # 回退可行性按「有效」口径判定：被 HLS 排除规则挡掉的 record_url 不构成回退，
@@ -1428,9 +1438,6 @@ def select_source_url(
         flv_seq: list[tuple[str, bool]] = [(u, False) for u in flv_candidates]
         seq = flv_seq + hls_seq if flv_first else hls_seq + flv_seq
 
-        # h265 候选仅在当前保存格式装不下 HEVC 直拷时剔除：TS/MKV/MP4 放行进常规序列，
-        # FLV/纯音频/取值异常仍剔除（stream.py 保留的 h264 原画备选继续承担不支持格式下的兜底）
-        h265_copy_ok = _h265_copy_format_supported()
         usable: list[tuple[str, bool]] = []
         for url, is_hls in seq:
             if _is_h265(url) and not h265_copy_ok:
@@ -1487,11 +1494,6 @@ def select_source_url(
         if usable and record_url_enabled:
             logger.warning(i18n.tr("HLS/FLV 全部候选校验失败，尝试 record_url 兜底"))
 
-        if record_url_enabled and _is_h265(record_url_str) and not h265_copy_ok:
-            # h265 过滤必须同样覆盖 record_url 末位通道（M-13）：保存格式不支持 HEVC 直拷时
-            # 与常规序列同判据剔除，否则 record_url 会绕过过滤把 h265 交给 ffmpeg。
-            logger.warning(i18n.tr("record_url 含 h265 编码，且无 HLS/FLV 兜底可用"))
-            record_url_enabled = False
         if record_url_enabled:
             # `not in security_rejected` 把安全拒绝挡在两条交付路径之外：复用分支若只判
             # `record_url_str in probed`，「同址探过、结论 False」会被无条件交付，而抖音/

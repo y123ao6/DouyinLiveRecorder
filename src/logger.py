@@ -6,7 +6,7 @@ import configparser
 import os
 import sys
 from contextvars import ContextVar
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
 
@@ -55,6 +55,10 @@ def _app_root() -> str:
     # 这样取值才能让它们在打包后被直接读写。
     if getattr(sys, "frozen", False):
         return os.path.dirname(os.path.realpath(sys.executable))
+    # M-32：console_script 入口（venv Scripts/bin 下）同样改按包根定位，见 main._app_root
+    entry_stem = os.path.splitext(os.path.basename(sys.argv[0]))[0].lower()
+    if entry_stem in ("douyin-recorder", "douyin-recorder-gui", "douyin-recorder-web"):
+        return os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
     return os.path.split(os.path.realpath(sys.argv[0]))[0]
 
 
@@ -118,6 +122,19 @@ def _room_patcher(record: Record) -> None:
     message = record.get("message")
     if isinstance(message, str) and message:
         record["message"] = _mask_log_message(message)
+    exception = record.get("exception")
+    if exception is not None:
+        exc_type, exc_value, exc_tb = exception
+        if exc_value is not None:
+            raw = str(exc_value)
+            masked = _mask_log_message(raw)
+            if masked != raw and exc_type is not None:
+                try:
+                    new_value: BaseException = cast("Any", exc_type)(masked)
+                except Exception:
+                    new_value = Exception(masked)
+                # RecordException 的 TypedDict 精确元组类型比运行时对象窄，按运行时契约写入
+                record["exception"] = cast("Any", (type(new_value), new_value, exc_tb))
 
 
 # configure(extra=...) 只重置默认 extra 字典，handlers 缺省时不动已注册 sink；

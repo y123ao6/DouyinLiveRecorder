@@ -175,8 +175,15 @@ fn is_valid_ipv6(s: &str) -> bool {
     if right.contains("::") {
         return false;
     }
-    let l_groups: Vec<&str> = left.split(':').filter(|g| !g.is_empty()).collect();
-    let r_groups: Vec<&str> = right.split(':').filter(|g| !g.is_empty()).collect();
+    // M-41：空组只在 "::" 压缩边界合法；无压缩段或单冒号首尾/中间出现空组一律非法
+    let l_groups: Vec<&str> = if left.is_empty() { Vec::new() } else { left.split(':').collect() };
+    if l_groups.iter().any(|g| g.is_empty()) {
+        return false;
+    }
+    let r_groups: Vec<&str> = if right.is_empty() { Vec::new() } else { right.split(':').collect() };
+    if r_groups.iter().any(|g| g.is_empty()) {
+        return false;
+    }
     // IPv4 嵌入只允许出现在末组(压缩形态下右组末组,无压缩形态下左组末组)
     let mut l_groups = l_groups;
     let mut r_groups = r_groups;
@@ -482,7 +489,7 @@ fn host_in_platform_list(record_url: &str, entries: Option<Vec<String>>) -> bool
     }
     for entry in entries {
         let token = entry
-            .trim()
+            .trim_matches(py_isspace)
             .trim_matches('/')
             .trim_matches('.')
             .to_lowercase();
@@ -898,9 +905,12 @@ impl<'a> TarsReader<'a> {
             TARS_STRING4 => {
                 self.need(4)?;
                 let n = self.read_be_i32(self.pos) as i64;
-                // 与 Python 原体一致:advance(4 + n) 判的是总步长而非字段长度——
-                // n 为 -1..-3 时只前进 3..1 字节,n <= -4 时被 need 拒绝/无推进被守卫拦截
-                self.advance(4 + n)?;
+                // M-40：负长度必须拒绝（与 Python 原体 _advance(4); _advance(n) 同语义）
+                if n < 0 {
+                    return Err(format!("bad tars length: {n}"));
+                }
+                self.advance(4)?;
+                self.advance(n)?;
             }
             TARS_SIMPLE_LIST => {
                 self.take_head()?;
@@ -909,21 +919,20 @@ impl<'a> TarsReader<'a> {
             }
             TARS_LIST => {
                 let n = self.read_int(0)?;
-                if n > self.data.len() as i64 {
+                if n < 0 || n > self.data.len() as i64 {
                     return Err(format!("bad tars list size: {n}"));
                 }
-                // 负 size:Python range(负数) 空转 -> 当作空容器跳过(与 Python 原体一致)
-                for _ in 0..n.max(0) {
+                for _ in 0..n {
                     let (t2, _) = self.take_head()?;
                     self.skip(t2)?;
                 }
             }
             TARS_MAP => {
                 let n = self.read_int(0)?;
-                if n > self.data.len() as i64 {
+                if n < 0 || n > self.data.len() as i64 {
                     return Err(format!("bad tars map size: {n}"));
                 }
-                for _ in 0..n.max(0) {
+                for _ in 0..n {
                     let (t2, _) = self.take_head()?;
                     self.skip(t2)?;
                     let (t3, _) = self.take_head()?;

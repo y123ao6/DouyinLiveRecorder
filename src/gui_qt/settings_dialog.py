@@ -159,7 +159,13 @@ class AdvancedSettingsDialog(QDialog):
     def save_config(self) -> None:
         editor_text = self._editor_content()
         disk_now, _ = read_config_snapshot(self.config_file)
-        if config_change_verdict(self._disk_snapshot, disk_now, editor_text, self._baseline_content) == "conflict":
+        verdict = config_change_verdict(self._disk_snapshot, disk_now, editor_text, self._baseline_content)
+        if verdict == "reload":
+            # M-47：磁盘已变而编辑器未动 = 静默跟随磁盘；直接用旧文本保存会覆盖外部刚写入的凭据
+            self._load_config()
+            self._notify(i18n.tr("config.ini 已被外部修改，已重新加载到编辑器"))
+            return
+        if verdict == "conflict":
             answer = QMessageBox.question(
                 self,
                 i18n.tr("配置文件已变更"),

@@ -570,7 +570,7 @@ jobs:
       - name: Run pytest with coverage
         run: |
           set -o pipefail
-          pytest --cov=src --cov-report=term-missing --cov-report=xml | tee .ci-pytest-output.txt
+          pytest --cov=src --cov-report=term-missing --cov-report=xml 2>&1 | tee .ci-pytest-output.txt
 
       # 「有告警即失败」pytest 侧（与 run_gates 的 stderr 兜底同一形态）：
       # pyproject filterwarnings 已忽略已知第三方告警，理论上 warnings summary 恒为空。
@@ -828,7 +828,7 @@ jobs:
             tests/test_concurrency_rate_limit.py \
             tests/test_concurrency.py \
             tests/test_async_http_lock.py \
-            --cov=src --cov-report=term-missing:skip-covered | tee .ci-concurrency-output.txt
+            --cov=src --cov-report=term-missing:skip-covered 2>&1 | tee .ci-concurrency-output.txt
 
       # 并发测试同样跑 pytest，按同一口径纳入「有告警即失败」——
       # 并发代码的协程/线程告警（如 "coroutine was never awaited"）尤其不应被静默吞掉。

@@ -17,7 +17,8 @@ CONFIG = ROOT / "pyrightconfig.json"
 
 def _json() -> dict[str, Any]:
     # 本文件是 JSONC（pyright 官方支持带注释）：注释只允许整行 `//`，校验前按行剥掉——
-    # 顺带排除「把说明写成顶层键」的形态（pyright 会报 unrecognized setting，说明一律留在行注释里）。
+    # 剥注释只防止 `//` 行被 json 解析拒绝，并不会拦「把说明写成顶层键」；顶层键合法性由
+    # test_only_known_pyright_keys 的键白名单单独把关。
     import json
     import re
 
@@ -43,6 +44,23 @@ def _dir_names(entries: list[str], *, regex_style: bool) -> set[str]:
         item = item.removeprefix("**/").removeprefix("*/").removesuffix("/*").rstrip("/")
         out.add(item.rstrip("*"))
     return {o for o in out if o}
+
+
+def test_only_known_pyright_keys() -> None:
+    # M-16：顶层键混入非 schema 键（如历史遗留的 license）时，basedpyright 会报
+    # ConfigFileParseError 退 rc=3 而诊断仍显示 0 errors/0 warnings，说明性文字只能留在行注释。
+    cfg = _json()
+    known = {
+        "include",
+        "exclude",
+        "typeCheckingMode",
+        "pythonVersion",
+        "venvPath",
+        "venv",
+        "reportMissingModuleSource",
+    }
+    unknown = sorted(set(cfg) - known)
+    assert not unknown, f"pyrightconfig.json 含非 pyright schema 顶层键：{unknown}"
 
 
 def test_pyright_config_exists_and_declares_the_gate_surface() -> None:

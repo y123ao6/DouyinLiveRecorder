@@ -288,6 +288,11 @@ def _app_root() -> str:
     # 供定位 config/ffmpeg/node，不能用 _internal/ 内的模块路径
     if getattr(sys, "frozen", False):
         return os.path.dirname(os.path.realpath(sys.executable))
+    # M-32：pip console_script 入口的 argv[0] 在 venv Scripts/bin 下，用它推导会把运行时资源
+    # 落进虚拟环境；仅入口名命中三个 console_script 时改用本模块所在项目根（测试经 argv 隔离不受影响）。
+    entry_stem = os.path.splitext(os.path.basename(sys.argv[0]))[0].lower()
+    if entry_stem in ("douyin-recorder", "douyin-recorder-gui", "douyin-recorder-web"):
+        return os.path.dirname(os.path.realpath(__file__))
     return os.path.split(os.path.realpath(sys.argv[0]))[0]
 
 
@@ -1388,7 +1393,10 @@ def check_subprocess(
                 # 本分支自带终止与注销，标记已收敛以免 finally 二次处理
                 _converged = True
                 if danmaku_collector is not None:
-                    danmaku_collector.stop()
+                    try:
+                        danmaku_collector.stop()
+                    except Exception as _dm_err:
+                        logger.warning(f"弹幕采集器停止异常: {type(_dm_err).__name__}: {_dm_err}")
                 _ = terminate_ffmpeg_process(process)
                 unregister_ffmpeg_process(process)
                 clear_record_info(record_name, record_url)
@@ -1417,7 +1425,10 @@ def check_subprocess(
 
                 # 提前停止：先停弹幕采集器，确保最后一批写入被 flush（再终止 ffmpeg）
                 if danmaku_collector is not None:
-                    danmaku_collector.stop()
+                    try:
+                        danmaku_collector.stop()
+                    except Exception as _dm_err:
+                        logger.warning(f"弹幕采集器停止异常: {type(_dm_err).__name__}: {_dm_err}")
 
                 success = terminate_ffmpeg_process(process)
                 if not success:
@@ -1437,13 +1448,16 @@ def check_subprocess(
         mark_recording_ended(record_url)
         # 无条件停采集器；stop() 自带 _stop_called 幂等，与各早退分支重复调用安全。
         if danmaku_collector is not None:
-            danmaku_collector.stop()
+            try:
+                danmaku_collector.stop()
+            except Exception as _dm_err:
+                logger.warning(f"弹幕采集器停止异常: {type(_dm_err).__name__}: {_dm_err}")
         # Popen 之后仍有未包装的抛错点（弹幕/字幕线程 start() 的 RuntimeError 在 80+ 房间时可达）。
         # 异常路径必须与早退路径同样收敛：终止 + 注销 + 清录制状态；否则孤儿 ffmpeg 不进守护循环，
         # 用户点停止/注释都杀不到它，注册表只增不清、recording 留下幽灵条目。
-        # 存活判定只留给 _terminate_ffmpeg_process；unregister / clear_record_info 在
-        # `not _converged` 时无条件执行，_converged 防止已自行收尾的分支被二次 terminate。
-        if process is not None and not _converged:
+        # M-29：不能用 _converged 屏蔽兜底清理——各分支在 stop()/terminate 前就置 _converged，
+        # 中途抛错会跳过全部资源回收；terminate/unregister/clear 本身按幂等设计，统一兜底。
+        if process is not None:
             if process.poll() is None:
                 _ = _terminate_ffmpeg_process(process)
             unregister_ffmpeg_process(process)
@@ -1484,10 +1498,8 @@ def check_subprocess(
         # rc==0 不等于录到了东西（见 _MIN_VALID_RECORD_BYTES）：产物过小按失败处理，保留退避。
         # 达到时长上限的一轮也走这里，按正常收尾（转码 + 成功样本 + 撤销退避）。
         _produced_bytes = _record_output_bytes(save_file_path, _split_output)
-        if _produced_bytes is None:
-            # None = 分段目录不可读：与「找不到分段」一样按 -1 处理，避免凭空投假失败样本。
-            _produced_bytes = -1
-        if 0 <= _produced_bytes < _MIN_VALID_RECORD_BYTES:
+        if _produced_bytes is not None and _produced_bytes < _MIN_VALID_RECORD_BYTES:
+            # M-30：-1（文件/分段确认不存在）落入空产物失败分支；None（目录观测失败）单列豁免
             logger.warning(
                 i18n.tr(
                     "[{record_name}] ffmpeg 退出码为 0 但产物为空（{size} 字节），按失败处理",
@@ -4675,7 +4687,8 @@ def start_record(
                                     _convert_after_record(save_file_path, split_video_by_time)
                                     return
 
-                            count_time = time.time()
+                            # M-31：原在此重置 count_time 使后续 <60 条件恒真；改为固定 30s 快检，
+                            # 且不覆盖上一段刚加的 +60s 瞬时错误退避。
                             # 样本由各录制路径按实际结果上报；轮末无条件记成功会稀释按 host 的
                             # 熔断统计（失败轮也变成功），坏线路永远撞不到阈值。
 
@@ -4706,8 +4719,7 @@ def start_record(
 
                 # 录制结束后 30 秒内快速复检一次，减少卡顿/短暂重开造成的漏录，之后回归配置间隔
                 if record_finished:
-                    count_time_end = time.time() - count_time
-                    if count_time_end < 60:
+                    if sum(error_window) < 5:
                         x = 30
                     record_finished = False
                 # 不要在此把 x 重置回 num：那会让上面的 +60s 退避永远不生效

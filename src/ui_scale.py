@@ -78,7 +78,7 @@ def load_scale_preference(config_file: str) -> str:
     parser = tolerant_config_parser()
     try:
         parser.read(config_file, encoding="utf-8-sig")
-    except OSError, configparser.Error:
+    except OSError, UnicodeDecodeError, configparser.Error:
         return ""
     if not parser.has_section(GUI_SECTION):
         return ""

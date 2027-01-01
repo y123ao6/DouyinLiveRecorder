@@ -460,6 +460,10 @@ def _internal_ip_reason(
 
 
 _DNS_RESOLVE_TIMEOUT_SECONDS = 5.0
+# M-12：超时线程仍在后台阻塞时继续放新线程会让 daemon 线程无上限累积；
+# 用有界并发槽位 fail-closed 拒绝（槽位在 worker 真正结束时才归还）。
+_DNS_RESOLVE_MAX_THREADS = 8
+_dns_resolve_slots = threading.BoundedSemaphore(_DNS_RESOLVE_MAX_THREADS)
 
 
 def _resolve_host_ips(host: str) -> list[str]:
@@ -467,6 +471,8 @@ def _resolve_host_ips(host: str) -> list[str]:
     # 同时查 A/AAAA（family=AF_UNSPEC），任一结果指向内部即整体拒绝。
     # getaddrinfo 自身无超时参数：慢 DNS 会把调用线程钉死并占满 anyio 默认 40 worker，故放守护
     # 线程限时等待，超时抛 TimeoutError（OSError 子类），由 _host_internal_reason 按无法解析拒绝。
+    if not _dns_resolve_slots.acquire(blocking=False):
+        raise TimeoutError(f"DNS 解析并发已达上限（{_DNS_RESOLVE_MAX_THREADS}），请稍后重试: {host}")
     resolved: list[list[tuple[Any, ...]]] = []
     failed: list[Exception] = []
 
@@ -475,6 +481,8 @@ def _resolve_host_ips(host: str) -> list[str]:
             resolved.append(socket.getaddrinfo(host, None, socket.AF_UNSPEC, socket.SOCK_STREAM))
         except Exception as exc:
             failed.append(exc)
+        finally:
+            _dns_resolve_slots.release()
 
     worker = threading.Thread(target=_lookup, name="dlr-dns-resolve", daemon=True)
     worker.start()
@@ -705,7 +713,7 @@ def _validate_outbound_target_value(key: str, value: str) -> None:
         )
         return
     if _key_matches(key, _SMTP_HOST_KEYS):
-        # SMTP 值是裸主机名（可带端口）：smtplib.SMTP(host, port) 直接吃它。
+        # SMTP 值可写裸主机名或 host:port（msg_push 消费时拆出内嵌端口，避免 smtplib 把整串当主机名）。
         # 必须先把入参形态钉住再判主机——否则 "http://127.0.0.1:6379/" 会被 _strip_host_port
         # 打成一根认不出也不是 IP 的怪串（冒号不止一个 → 端口不剥），从而蒙过全部网段判定。
         if "://" in stripped or any(ch.isspace() for ch in stripped):
@@ -1132,7 +1140,8 @@ def is_origin_allowed(
 # 另补端点型键名：此前只匹配「键名含凭据关键词」，而「凭据嵌在值里」的键（钉钉/微信/bark
 # 推送接口链接、ntfy 推送地址、代理地址）完全绕过脱敏，会被明文返回并以普通 text 输入框渲染。
 _SENSITIVE_KEY_PATTERN = re.compile(
-    r"令牌|密码|授权码|token|secret|passwd|password|api[_-]?key|推送接口链接|推送地址|代理地址",
+    r"令牌|密码|授权码|token|secret|passwd|password|api[_-]?key|推送接口链接|推送地址|代理地址"
+    r"|cookie|sessionid|session|credential|webhook|(?:^|[_-])auth(?:$|[_-])",
     re.IGNORECASE,
 )
 
@@ -1140,7 +1149,9 @@ _SENSITIVE_KEY_PATTERN = re.compile(
 # 典型：企业微信/钉钉 webhook（?key= / access_token=）、bark 设备 key、
 # 带账密的代理地址（http://user:pass@host:port）。
 # 黑名单式键名匹配天然滞后于平台命名，值形态检测是第三道兜底。
-_SECRET_VALUE_QUERY_RE = re.compile(r"(access[_-]?token|token|key|secret|pwd|passwd|password|auth)=", re.IGNORECASE)
+_SECRET_VALUE_QUERY_RE = re.compile(
+    r"(access[_-]?token|token|key|secret|pwd|passwd|password|auth|sessionid|session)=", re.IGNORECASE
+)
 
 
 def _looks_like_secret_value(value: str) -> bool:
@@ -1166,7 +1177,8 @@ _KEY_NOT_SECRET_PATTERN = re.compile(r"expiry|timeout|有效期|过期", re.IGNO
 def is_sensitive_key(key: str) -> bool:
     # 判断配置键名是否属敏感字段（不依赖所属节，供脱敏与前端渲染类型复用）。
     # 反向例外表先判：命中 _KEY_NOT_SECRET_PATTERN（expiry/timeout/过期/有效期）即放行。
-    if _KEY_NOT_SECRET_PATTERN.search(key):
+    # web_auth_enable 是布尔开关不是凭据，避免被新增的 auth 词段误判为敏感项。
+    if _KEY_NOT_SECRET_PATTERN.search(key) or key.strip().lower() == "web_auth_enable":
         return False
     return bool(_SENSITIVE_KEY_PATTERN.search(key))
 
@@ -1251,7 +1263,15 @@ def update_config_line(config_file: str | Path, section: str, key: str, value: s
         if _match_count > 1:
             return False
         new_lines: list[str] = []
+        # M-05：替换行后严格更深缩进的后续行属于旧值的多行续行，必须随旧值一并丢弃，
+        # 否则 configparser 把续行拼进新值，落盘值偏离调用方已校验的 value。
+        skip_cont_above: int | None = None
         for line in lines:
+            if skip_cont_above is not None:
+                indent = len(line) - len(line.lstrip(" \t"))
+                if line.strip() and line[:1] in (" ", "\t") and indent > skip_cont_above:
+                    continue
+                skip_cont_above = None
             stripped = line.strip()
             if stripped.startswith("[") and stripped.endswith("]"):
                 cur_section = stripped[1:-1].strip()
@@ -1262,13 +1282,7 @@ def update_config_line(config_file: str | Path, section: str, key: str, value: s
                 m = key_pattern.match(line.rstrip("\n").rstrip("\r"))
                 if m:
                     prefix = m.group(1)  # "key = " 部分
-                    old_tail = m.group(2)  # 原值（可能含行内注释）
-                    # 行内注释只认「引号定界」一种可信形态：引号包裹的值其注释必在**闭合引号之后**。
-                    # [历史注] 旧实现一律按首个 " #" / " ;" 切分，值本身含该串时写回后变成
-                    # 「新值 + 半个原值」（颜色值、含井号的密码/token、URL 锚点都中招）。
-                    # 无引号值的 " #" / " ;" 启发式回落分支已整体移除：读侧 configparser 从未开启
-                    # inline_comment_prefixes，旧值里的 " #" 本就是**值的一部分**，把它拼回新值等于
-                    # 二次写入静默污染（读回值 ≠ 新值，含井号 token 莫名失效且无从排查）。
+                    old_tail = m.group(2)
                     inline_comment = ""
                     _stripped_tail = old_tail.lstrip()
                     if _stripped_tail[:1] in ('"', "'"):
@@ -1276,12 +1290,16 @@ def update_config_line(config_file: str | Path, section: str, key: str, value: s
                         _q_start = old_tail.find(_quote) + 1
                         _q_end = old_tail.find(_quote, _q_start)
                         if _q_end > 0:
-                            inline_comment = old_tail[_q_end + 1 :]
+                            _tail = old_tail[_q_end + 1 :]
+                            # M-05：只保留以 " #" / " ;" 起始的真行内注释；@host 等旧尾巴不得拼回新值
+                            if _tail.startswith((" #", " ;")):
+                                inline_comment = _tail
                     # 保留原行尾换行符：先判 \r\n 再判 \n（CRLF 行同样以 \n 结尾，
                     # 顺序反了会把 CRLF 行降级成 LF，往 CRLF 文件里混入异风格行尾）
                     eol = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
                     new_lines.append(f"{prefix}{value}{inline_comment}{eol}")
                     replaced = True
+                    skip_cont_above = len(line) - len(line.lstrip(" \t"))
                     continue
             new_lines.append(line)
         if not replaced:

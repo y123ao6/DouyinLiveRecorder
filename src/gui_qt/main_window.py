@@ -181,6 +181,18 @@ class MainWindow(QMainWindow):
         self._build_ui()
         # M-80：偏好下拉的启动回填点（必须在 _build_ui 之后——下拉是它建的）。
         self._sync_pref_combo_positions()
+        self._restore_font_preference()
+
+    def _restore_font_preference(self) -> None:
+        # M-51：启动时装载自定义字体文件并应用已保存 family，否则下拉显示偏好但实际不生效。
+        if self._font_file_pref and os.path.isfile(self._font_file_pref):
+            font_id = QFontDatabase.addApplicationFont(self._font_file_pref)
+            if font_id != -1:
+                for family in QFontDatabase.applicationFontFamilies(font_id):
+                    if str(family) not in self._imported_font_families:
+                        self._imported_font_families.append(str(family))
+        if self._selected_font_family:
+            self._apply_font_family(self._selected_font_family)
         self._wire_recorder()
         self._start_timers()
         self._setup_tray()

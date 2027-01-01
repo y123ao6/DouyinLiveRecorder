@@ -66,14 +66,15 @@ services:
     security_opt:
       - no-new-privileges:true
 
-    # 卷挂载（宿主机:容器:rw）；四个目录均不进镜像，由这里接进容器
+    # 卷挂载；logs/downloads/backup_config 用 named volume（首次创建继承镜像内 recorder:recorder 属主），
+    # 避免 Linux 宿主 bind mount 被 dockerd 以 root:root 建目录导致非 root 进程写失败（M-22）。
     volumes:
       # config：config.ini / URL_config.ini（含凭据，改一次即生效）；downloads：视频 / 音频 / 弹幕 SRT 落盘处
       # logs：streamget.log 等运行日志；backup_config：运行时修改 config 的自动备份
       - ./config:/app/config:rw
-      - ./downloads:/app/downloads:rw
-      - ./logs:/app/logs:rw
-      - ./backup_config:/app/backup_config:rw
+      - dlr_downloads:/app/downloads
+      - dlr_logs:/app/logs
+      - dlr_backup_config:/app/backup_config
 
     # 重启策略：除非手动停止，否则自动重启（网络抖动 / 直播掉线后恢复）
     restart: unless-stopped
@@ -165,3 +166,8 @@ services:
     #   - DISPLAY=${DISPLAY}
     # volumes:
     #   - /tmp/.X11-unix:/tmp/.X11-unix:rw
+
+volumes:
+  dlr_downloads:
+  dlr_logs:
+  dlr_backup_config:

@@ -120,6 +120,8 @@ _EXCLUSION_RE = re.compile(r"notmatch|not-like|not\s+-path|Exclude", re.IGNORECA
 # 只拦批量重装，不拦常规补装：二级处置 `HTTP_PROXY="" HTTPS_PROXY="" pip install --proxy "" <pkg>`
 # 是代理可以自行尝试的，拦下来会挡住合法路径。
 _PIP_FORCE_REINSTALL_RE = re.compile(r"\bpip[0-9.]*\s+install\b[^|;&\n]*--force-reinstall", re.IGNORECASE)
+# M-42：uv pip install --reinstall 等价整批卸载重装，同样触发沙箱清空包目录的红线
+_UV_PIP_REINSTALL_RE = re.compile(r"\buv\s+pip\s+install\b[^|;&\n]*--reinstall\b", re.IGNORECASE)
 _PIP_IGNORE_INSTALLED_REQ_RE = re.compile(
     r"\bpip[0-9.]*\s+install\b[^|;&\n]*--ignore-installed\b[^|;&\n]*(?:-r\s|requirements\.txt)",
     re.IGNORECASE,
@@ -138,14 +140,22 @@ _GIT_CLEAN_PREVIEW_RE = re.compile(r"(?:^|\s)(?:--dry-run|-[a-zA-Z]*n[a-zA-Z]*)(
 # `-Recurse -Force` 同义，只认连写会让最常见的分写绕过守卫（2026-10-19 审查 S-01 实测
 # `rm -r -f .` 放行）。每个开关后都加 `(?=\s|$)` 断言，避免把 `-File`（PowerShell 常见参数）
 # 当成 `-f`——放行面误伤会训练使用者绕过 Hook。
-_RECURSIVE_FORCE_RE = re.compile(
-    r"(?:^|\s)-{1,2}(?:Recurse)[^\n]*(?:^|\s)-{1,2}(?:Force)"
-    r"|(?:^|\s)-{1,2}(?:Force)[^\n]*(?:^|\s)-{1,2}(?:Recurse)"
-    r"|(?:^|\s)-[rRfF]{2,}(?:\s|$)"
-    r"|(?:^|\s)-{1,2}(?:[rR]|recursive)(?=\s|$)[^\n]*(?:^|\s)-{1,2}(?:[fF]|force)(?=\s|$)"
-    r"|(?:^|\s)-{1,2}(?:[fF]|force)(?=\s|$)[^\n]*(?:^|\s)-{1,2}(?:[rR]|recursive)(?=\s|$)"
-    r"|(?:^|\s)/[sS](?:\s|$)[^\n]*(?:^|\s)/[qQ]",
-)
+_RECURSIVE_FORCE_RE = re.compile(r"(?:^|\s)-(?=[^\s]*[rR])(?=[^\s]*[fF])[a-zA-Z]{2,}(?=\s|$)")
+
+
+def _has_recursive_force(statement: str) -> bool:
+    # M-43：改为独立 token 集合判定，避免多分支正则相邻 [^\n]* 的 O(n²) 回溯阻塞同步钩子。
+    tokens = {tok.lower() for tok in re.findall(r"(?<!\S)(?:-{1,2}[A-Za-z]+|/[A-Za-z])(?=\s|$)", statement)}
+    recursive = bool(tokens & {"-r", "--recursive", "-recurse"})
+    force = bool(tokens & {"-f", "--force"})
+    if recursive and force:
+        return True
+    # 连写短簇（-rf / -fr / -Rf 等）
+    if any(re.fullmatch(r"-[a-z]{2,}", tok) and "r" in tok and "f" in tok for tok in tokens):
+        return True
+    # PowerShell / rd 分写：/s /q（含大小写）
+    return bool(tokens & {"/s"}) and bool(tokens & {"/q"})
+
 
 # 「裸大范围目标」token：`.` / `*` / `./` 这类没有落到具体文件名的删除目标。
 # 用整词相等判定而不是正则，避免把 `*_tmp_*.py` 这种带过滤语义的通配误判成裸 `*`。
@@ -384,7 +394,11 @@ def check_bash_command(command: str) -> tuple[str, str] | None:
     statements = _statements(command)
 
     # R-PIP-BULK：批量重装 venv 依赖必须由用户在普通终端执行（沙箱拦截发生在卸载之后）。
-    if _PIP_FORCE_REINSTALL_RE.search(command) or _PIP_IGNORE_INSTALLED_REQ_RE.search(command):
+    if (
+        _PIP_FORCE_REINSTALL_RE.search(command)
+        or _UV_PIP_REINSTALL_RE.search(command)
+        or _PIP_IGNORE_INSTALLED_REQ_RE.search(command)
+    ):
         return (
             "R-PIP-BULK",
             "批量重装 venv 依赖已被项目约定拦下：沙箱拦截发生在 pip 已开始卸载之后，会清空包目录。"
@@ -424,7 +438,9 @@ def check_bash_command(command: str) -> tuple[str, str] | None:
             continue
 
         for name in PROTECTED_RUNTIME_DIRS + (PROTECTED_MAINTENANCE_DIR,):
-            if _protected_hit(statement, name):
+            # M-42：shell 引号拼接（lo"gs / lo'gs）在真实 shell 执行时等价于 logs，须在去引号投影上再判一次
+            projected = statement.replace('"', "").replace("'", "")
+            if _protected_hit(statement, name) or _protected_hit(projected, name):
                 return (
                     "R-CLEAN-SCOPE",
                     f"清理范围越界：该删除语句的目标命中受保护目录 `{name}/`。AGENTS.md 规定收尾清理"
@@ -432,7 +448,7 @@ def check_bash_command(command: str) -> tuple[str, str] | None:
                     " `scripts/` 下正式维护脚本一律不动。确需清理请交回用户确认。",
                 )
 
-        if _RECURSIVE_FORCE_RE.search(statement) and not _FILTER_RE.search(statement):
+        if _has_recursive_force(statement) and not _FILTER_RE.search(statement):
             # 递归+强制删除且没有任何按名字/路径过滤面 → 通配级删除，禁止。
             for token in re.split(r"[\s'\"`;|&()]+", statement):
                 if token.lower() in _BARE_WIDE_TOKENS:

@@ -585,7 +585,19 @@ async def get_play_url_list(
     # 返回值可能混合绝对与相对地址（绝对行原样收，//host 按清单协议补全，其余 .m3u8 相对收）；
     # 调用方不得假定全是相对路径而做前缀拼接，统一绝对化请用 urllib.parse.urljoin。
     # 兜底分支会对相对行统一 urljoin 绝对化，故本函数返回的地址恒为绝对地址。
-    resp = await async_req(url=m3u8, proxy_addr=proxy, headers=header, abroad=abroad)
+    # M-03：m3u8 清单可能来自接口响应（CDN/第三方域）；与调用方 Referer 不同 host 时剥离
+    # Cookie/Authorization，避免首跳就把平台会话凭据发给非官方域。
+    request_headers = header
+    if header:
+        referer = next((v for k, v in header.items() if k.lower() == "referer"), "")
+        try:
+            target_host = (urllib.parse.urlsplit(m3u8).hostname or "").lower()
+            referer_host = (urllib.parse.urlsplit(referer).hostname or "").lower() if referer else ""
+        except ValueError:
+            target_host, referer_host = "", ""
+        if not target_host or target_host != referer_host:
+            request_headers = {k: v for k, v in header.items() if k.lower() not in ("cookie", "authorization")}
+    resp = await async_req(url=m3u8, proxy_addr=proxy, headers=request_headers, abroad=abroad)
     if not isinstance(resp, str):
         return []
     play_url_list: list[str] = []
@@ -595,9 +607,9 @@ async def get_play_url_list(
     _m3u8_scheme = urllib.parse.urlparse(m3u8).scheme or "https"
     for i in resp.split("\n"):
         line = i.strip()
-        if line.startswith(("https://", "http://")):
+        if line.startswith(("https://", "http://")) and urllib.parse.urlparse(line).path.lower().endswith(".m3u8"):
             play_url_list.append(line)
-        elif line.startswith("//"):
+        elif line.startswith("//") and urllib.parse.urlparse(line).path.lower().endswith(".m3u8"):
             play_url_list.append(f"{_m3u8_scheme}:{line}")
         # 主循环必须同收相对 .m3u8 行：混合清单里一旦有 ≥1 条绝对行，只收绝对行会让相对行
         # 整条被丢 → 上层回退单地址（用户侧「画质下拉只有一项」，正是本函数头注释描述的兜底动机）。
@@ -640,13 +652,22 @@ def _inject_origin_urls(stream_section: dict[str, object], origin_url_list: dict
     flv_v = origin_url_list.get("flv", "")
     hls_s = hls_v if isinstance(hls_v, str) else ""
     flv_s = flv_v if isinstance(flv_v, str) else ""
-    # 把 VCodec 拼进地址的 &codec= 查询参数，供后续 h265 判定与 ffmpeg 选流使用
+
+    # 把 VCodec 拼进地址的 codec 查询参数，供后续 h265 判定与 ffmpeg 选流使用。
+    # 必须判原地址有无 query 决定 ?/& 分隔符并做编码：硬编码 &codec= 会把无 query 地址拼进 path。
+    def _append_codec(url_value: str, codec: str) -> str:
+        if not codec:
+            return url_value
+        parsed = urllib.parse.urlsplit(url_value)
+        separator = "&" if parsed.query else "?"
+        return f"{url_value}{separator}codec={urllib.parse.quote(codec, safe='')}"
+
     if hls_s:
         hls_pull_url_map = cast(dict[str, object], stream_section.get("hls_pull_url_map") or {})
-        stream_section["hls_pull_url_map"] = {"ORIGIN": hls_s + "&codec=" + origin_hls_codec, **hls_pull_url_map}
+        stream_section["hls_pull_url_map"] = {"ORIGIN": _append_codec(hls_s, origin_hls_codec), **hls_pull_url_map}
     if flv_s:
         flv_pull_url = cast(dict[str, object], stream_section.get("flv_pull_url") or {})
-        stream_section["flv_pull_url"] = {"ORIGIN": flv_s + "&codec=" + origin_hls_codec, **flv_pull_url}
+        stream_section["flv_pull_url"] = {"ORIGIN": _append_codec(flv_s, origin_hls_codec), **flv_pull_url}
 
 
 def _extract_room_data_from_html(html_str: str) -> dict[str, object]:
@@ -773,6 +794,8 @@ async def get_douyin_web_stream_data(
     url: str, proxy_addr: OptionalStr = None, cookies: OptionalStr = None
 ) -> dict[str, object]:
     # 通过抖音网页端API获取直播数据（cookie 取值链见模块头）
+    if not _host_in_allowed_suffixes(url, ("douyin.com", "iesdouyin.com")):
+        raise Exception(f"untrusted douyin host: {utils.mask_credentials(url)}")
     chrome_ua = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
@@ -1001,6 +1024,8 @@ async def get_douyin_app_stream_data(
     url: str, proxy_addr: OptionalStr = None, cookies: OptionalStr = None
 ) -> dict[str, object]:
     # 通过抖音APP端接口获取直播数据（备用方案；cookie 取值链见模块头）
+    if not _host_in_allowed_suffixes(url, ("douyin.com", "iesdouyin.com")):
+        raise Exception(f"untrusted douyin host: {utils.mask_credentials(url)}")
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
         + "Chrome/141.0.0.0 Safari/537.36 Edg/141.0.0.0",
@@ -3082,7 +3107,7 @@ async def get_sooplive_cdn_url(
     }
 
     # 境外域名必须带 proxy_addr 才走代理（abroad 不生效，见本函数头部说明）。
-    url2 = "http://livestream-manager.sooplive.co.kr/broad_stream_assign.html?" + urllib.parse.urlencode(params)
+    url2 = "https://livestream-manager.sooplive.co.kr/broad_stream_assign.html?" + urllib.parse.urlencode(params)
     json_str = await async_req(url=url2, proxy_addr=proxy_addr, headers=headers, abroad=True)
     json_str = _get_str_response(json_str)
     # 该接口常返回 HTML 拦截页/截断体，裸 json.loads 抛错后与「线路不存在」同形；
@@ -3279,7 +3304,7 @@ async def get_sooplive_stream_data(
         "mode": "live",
     }
 
-    url2 = "http://api.m.sooplive.co.kr/broad/a/watch"
+    url2 = "https://api.m.sooplive.co.kr/broad/a/watch"
 
     json_str = await async_req(url=url2, proxy_addr=proxy_addr, headers=headers, data=data, abroad=True)
     json_str = _get_str_response(json_str)
@@ -6727,12 +6752,11 @@ async def get_taobao_stream_url(
             # ② 仅在值确实变化时才写。比较对象必须是合并后的完整串——拿响应票据串与配置
             # 里的完整 cookie 比会恒不相等，每轮都重写整份 config.ini 并触发备份。
             try:
-                import main as _main
-
                 _cfg_path = f"{script_path}/config/config.ini"
                 _old_cookie = utils.read_ini_value(_cfg_path, "Cookie", "taobao_cookie")
                 if _old_cookie != new_cookie_str:
-                    with _main.file_update_lock:
+                    # M-33：直接用已导入的 web_config 单锁，避免 import main 触发顶层副作用
+                    with web_config._config_write_lock:
                         utils.update_config(_cfg_path, "Cookie", "taobao_cookie", new_cookie_str)
                     # 成功回写须可观测：只落节名/键名，值一律不落日志（cookie 即凭据）。
                     # update_config 的失败路径已各自 warning，走到这里即写入已完成。
