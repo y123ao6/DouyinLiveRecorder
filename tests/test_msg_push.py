@@ -15,6 +15,23 @@ import pytest
 from loguru import logger
 
 from msg_push import _mask_secret, _mask_url, bark, dingtalk
+from src import web_config
+
+# 与 tests/test_stream_select.py / tests/test_regression_net.py 同一个公网解析结果
+# （示例 IP，仅作 DNS seam 的返回值，不参与任何判定规则）。
+_PUBLIC_DNS_IP = "93.184.216.34"
+
+
+@pytest.fixture(autouse=True)
+def _stub_dns_public(monkeypatch: pytest.MonkeyPatch) -> None:
+    # _checked_push_url 对非 IP 字面量的主机名会经 web_config._resolve_host_ips 做真实 DNS 解析，
+    # 而 _resolve_host_ips 有 5s 超时与 8 个并发槽位上限：CI 上 oapi.dingtalk.com 解析超时或槽位
+    # 被占会被判「主机名无法解析」→ dingtalk 走 except 分支、success 为空（2027-01-01 CI py3.15
+    # 实测：TestDingtalk 首条红、次条同 URL 转绿，符合解析结果已入系统缓存/槽位已释放的时序特征）。
+    # 本文件用例的主机名全是合成/公网域名，钉成公网 IP 使判定不依赖真实网络与 DNS 时序；
+    # 打桩口径沿用全仓唯一 DNS seam，与 tests/test_stream_select.py / tests/test_regression_net.py
+    # 同一处、同一个取值。
+    monkeypatch.setattr(web_config, "_resolve_host_ips", lambda host: [_PUBLIC_DNS_IP])
 
 
 # 守护 _mask_secret 的长度分档策略：短凭证整串遮蔽、长凭证保留首尾各 2 位。
