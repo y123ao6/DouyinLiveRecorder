@@ -16,6 +16,7 @@ src/__init__.py
 src/_dlr_core.pyi
 src/async_http.py
 src/base.py
+src/cdn_host_pin.py
 src/collector.py
 src/config_bool.py
 src/config_io.py
@@ -99,6 +100,7 @@ tests/test_bili_live_collector.py
 tests/test_bilibili_danmaku.py
 tests/test_bilibili_danmaku_info.py
 tests/test_build_exe.py
+tests/test_cdn_host_pin.py
 tests/test_check_annotations.py
 tests/test_check_coverage.py
 tests/test_check_runtime_pins.py
@@ -199,6 +201,7 @@ tests/test_regression_stream.py
 tests/test_regression_utils.py
 tests/test_regression_web_g.py
 tests/test_regression_wp_b_netguard.py
+tests/test_review_20261226_regressions.py
 tests/test_room.py
 tests/test_run_gates.py
 tests/test_runtime_version_compat.py

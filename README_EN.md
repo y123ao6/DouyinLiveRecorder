@@ -8,7 +8,7 @@
 
 ## 💡 Introduction
 
-![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)
+![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)
 
 ![Python Version](https://img.shields.io/badge/python-v3.14%2B%7Cv3.15%2B-blue?logo=python)
 
@@ -763,11 +763,15 @@ docker compose --profile gui up -d
 
 ```yaml
 volumes:
-  - ./config:/app/config:rw          # config directory (required)
-  - ./downloads:/app/downloads:rw    # recording download directory (required)
-  - ./logs:/app/logs:rw              # runtime log directory
-  - ./backup_config:/app/backup_config:rw  # config backup directory
+  - ./config:/app/config:rw          # config directory (required, host bind mount)
+  - dlr_downloads:/app/downloads     # recording download directory (named volume)
+  - dlr_logs:/app/logs               # runtime log directory (named volume)
+  - dlr_backup_config:/app/backup_config  # config backup directory (named volume)
 ```
+
+> downloads / logs / backup_config use named volumes (created inheriting the image's `recorder:recorder` owner),
+> avoiding host bind mounts created as root:root by dockerd that a non-root process cannot write (M-22);
+> the volume names are declared in the `volumes` section at the bottom of `docker-compose.yaml`.
 
 ### Port mapping
 
@@ -1004,7 +1008,7 @@ Directly edit the `web_password` item in `config/config.ini`; after changing it,
 
 ## 📄 License
 
-This project is open-sourced under the [MITNC-1.0 License](LICENSE). Stars and Forks are welcome!
+This project is open-sourced under the [MITNC-1.1 License](LICENSE). Stars and Forks are welcome!
 
 ## ⏳ Changelog
 

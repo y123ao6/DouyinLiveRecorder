@@ -3021,3 +3021,30 @@ msgstr "[后处理]跳过转码，目标文件已存在，源文件保留: {out_
 msgid "[后处理]转码产物无可用视频轨，不发布，源文件保留: {source_path} -> {out_path}"
 msgstr "[后处理]转码产物无可用视频轨，不发布，源文件保留: {source_path} -> {out_path}"
 
+msgid "弹幕采集器停止异常: {type_name}: {e}"
+msgstr "弹幕采集器停止异常: {type_name}: {e}"
+
+msgid "请输入要录制的主播直播间网址（尽量使用PC网页端的直播间地址）:\n"
+msgstr "请输入要录制的主播直播间网址（尽量使用PC网页端的直播间地址）:\n"
+
+msgid "(EINVAL：无效参数，常见于容器/编码不匹配（如 HEVC 写进 ipod 容器）或输入选项解析失败)"
+msgstr "(EINVAL：无效参数，常见于容器/编码不匹配（如 HEVC 写进 ipod 容器）或输入选项解析失败)"
+
+msgid "(EAGAIN：输出写入被阻塞，多为磁盘 IO 或管道背压)"
+msgstr "(EAGAIN：输出写入被阻塞，多为磁盘 IO 或管道背压)"
+
+msgid "(ENOENT：输入地址或输出路径不存在)"
+msgstr "(ENOENT：输入地址或输出路径不存在)"
+
+msgid "(EBADF：连接被对端重置，多为 CDN 断流)"
+msgstr "(EBADF：连接被对端重置，多为 CDN 断流)"
+
+msgid "(ffmpeg 常规错误，详见上方 ffmpeg 输出)"
+msgstr "(ffmpeg 常规错误，详见上方 ffmpeg 输出)"
+
+msgid "(命令行参数错误)"
+msgstr "(命令行参数错误)"
+
+msgid "(ffmpeg 初始化失败/被中断)"
+msgstr "(ffmpeg 初始化失败/被中断)"
+

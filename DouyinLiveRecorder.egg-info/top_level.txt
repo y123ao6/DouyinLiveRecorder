@@ -1,6 +1,7 @@
 __init__
 async_http
 base
+cdn_host_pin
 collector
 config_bool
 config_io

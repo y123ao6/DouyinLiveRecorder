@@ -6,7 +6,7 @@
 
 - **名称 / 版本**: DouyinLiveRecorder 4.9.0（唯一事实源 `pyproject.toml` 的 `version`，动态读取见「关键约定」#1）
 - **描述**: 支持抖音、TikTok、YouTube、快手等 51 个平台的直播录制工具
-- **许可证**: MITNC-1.0
+- **许可证**: MITNC-1.1
 
 ## 风险控制（前置）
 

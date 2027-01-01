@@ -918,5 +918,14 @@
   "快手直播源域名 {host} 的候选节点均不可用，恢复默认 DNS 解析": "Kuaishou live source host {host}: all candidate nodes failed, restored default DNS resolution",
   "快手直播源 CDN 节点探测异常（{type_name}: {e}），沿用原 URL: {host}": "Kuaishou live source CDN node probe failed ({type_name}: {e}); keeping the original URL: {host}",
   "[后处理]跳过转码，目标文件已存在，源文件保留: {out_path} <- {source_path}": "[postprocess] Skipping conversion, target .mp4 already exists, source kept: {out_path} <- {source_path}",
-  "[后处理]转码产物无可用视频轨，不发布，源文件保留: {source_path} -> {out_path}": "[postprocess] Converted .mp4 has no usable video track; publish skipped, source kept: {source_path} -> {out_path}"
+  "[后处理]转码产物无可用视频轨，不发布，源文件保留: {source_path} -> {out_path}": "[postprocess] Converted .mp4 has no usable video track; publish skipped, source kept: {source_path} -> {out_path}",
+  "弹幕采集器停止异常: {type_name}: {e}": "Failed to stop danmaku collector: {type_name}: {e}",
+  "请输入要录制的主播直播间网址（尽量使用PC网页端的直播间地址）:\n": "Please enter the live room URL of the streamer to record (prefer the PC web live-room address):\n",
+  "(EINVAL：无效参数，常见于容器/编码不匹配（如 HEVC 写进 ipod 容器）或输入选项解析失败)": "(EINVAL: invalid argument — usually a container/codec mismatch (e.g. HEVC in an ipod container) or input option parsing failure)",
+  "(EAGAIN：输出写入被阻塞，多为磁盘 IO 或管道背压)": "(EAGAIN: output write blocked — usually disk I/O or pipe backpressure)",
+  "(ENOENT：输入地址或输出路径不存在)": "(ENOENT: input address or output path does not exist)",
+  "(EBADF：连接被对端重置，多为 CDN 断流)": "(EBADF: connection reset by peer — usually a CDN stream interruption)",
+  "(ffmpeg 常规错误，详见上方 ffmpeg 输出)": "(general ffmpeg error; see the ffmpeg output above for details)",
+  "(命令行参数错误)": "(command-line argument error)",
+  "(ffmpeg 初始化失败/被中断)": "(ffmpeg initialisation failed or was interrupted)"
 }

@@ -27,6 +27,7 @@
 - [改动总览（按模块分类，2026-12-01）](#改动总览按模块分类2026-12-01)
 - [改动总览（按模块分类，2026-12-06）](#改动总览按模块分类2026-12-06)
 - [改动总览（按模块分类，2026-12-21）](#改动总览按模块分类2026-12-21)
+- [改动总览（按模块分类，2027-01-01）](#改动总览按模块分类2027-01-01)
 - [更新日志](#更新日志)
 
 ## 文档统计与索引
@@ -76,7 +77,7 @@
 - **版本**: 4.9.0（唯一事实源 `pyproject.toml`）
 - **Python**: >=3.14（兼容至 3.15；范围事实源 `pyproject.toml [tool.douyin-live-recorder]`，回归锁 `tests/test_runtime_version_compat.py`）
 - **Node.js**: 24.22.2 / 26.14.0 两条 LTS 均受支持（CI 双线跑测试与运行时探测，Docker 用 `NODE_MAJOR` 切换）
-- **作者 / 开源协议**: y123ao6 / MITNC-1.0
+- **作者 / 开源协议**: y123ao6 / MITNC-1.1
 - **入口**: `douyin-recorder` → `main:main`；`douyin-recorder-gui` → `gui:main`；`douyin-recorder-web` → `web:main`
 - **项目地址**: [GitHub](https://github.com/y123ao6/DouyinLiveRecorder)
 
@@ -1213,7 +1214,7 @@ python web.py
 | `web`（profile） | `python web.py` | `docker compose --profile web up -d` | `127.0.0.1:8000:8000` |
 | `gui`（profile） | `python gui.py` | `docker compose --profile gui up -d` | 无（需 X11） |
 
-统一挂载卷：`./config`、`./downloads`、`./logs`、`./backup_config`。
+统一挂载卷：`./config`（宿主机 bind mount）；`dlr_downloads`、`dlr_logs`、`dlr_backup_config`（命名卷，分别挂到 `/app/downloads`、`/app/logs`、`/app/backup_config`，避免 Linux 宿主 bind mount 的 root 属主问题，M-22）。
 
 > ⚠️ **Web 模式必读**：`web.py` 默认监听 `127.0.0.1:8000`，容器内必须在
 >
@@ -1769,6 +1770,63 @@ python scripts/smoke_test.py -c scripts/smoke_web.json -r smoke_report.html -f h
 | 30 | 修改内容 | `pyproject.toml`、`AGENTS.md`、`CODE_WIKI.md`、`CODE_WIKI_EN.md`、`docker-compose.yaml` | 版本号同步至 4.9.0 | 否 | 否 |
 | 31 | 修改内容 | `README.md`、`README_EN.md` | 精简发布说明、移除平台数硬编码、同步文档统计与配置说明、徽章调整 | 否 | 否 |
 | 32 | 修改内容 | `CODE_WIKI.md`、`CODE_WIKI_EN.md`、`docs/changelog/code-wiki-history-zh.md`、`docs/changelog/code-wiki-history-en.md`、`docs/agent-reference/project-structure.md` | 双语归档卷追加 v4.8.0/v4.9.0 条目，目录树与统计同步；本次补本按模块总览小节 | 否 | 否 |
+
+## 改动总览（按模块分类，2027-01-01）
+
+> 本轮覆盖基线 `faad46f`（2026-12-21，上次按模块总览同步点）至当前工作区：期间 4 条提交（`534c951` / `8965a87` / `9ad825c` / `b172144`）加工作区未提交改动，`git status` 显示 15 个已修改文件、无暂存与未追踪文件；共 110 个文件变更（新增 5 / 修改 105 / 删除 0 / 重命名 0）。按功能域归为 6 个模块、23 条，逐条标注改动类型、路径、破坏性与配置/依赖影响。本轮无运行时依赖增删、无配置键新增，兼容范围仍为 Python 3.14/3.15 与 Node.js 24.22.2/26.14.0；许可证由 MITNC-1.0 升级至 MITNC-1.1（已标破坏性），并同步补齐四语 i18n 目录与派生元数据。各模块详细正文见 [`docs/changelog/code-wiki-history-zh.md`](docs/changelog/code-wiki-history-zh.md) 的 2026-12-26、2027-01-01 条目与 `docs/worklog/CODE_REVIEW_2026-12-26.md` / `CODE_REVIEW_2027-01-01.md`（`8965a87` 的整改正文记于后者）。
+
+### 模块 1：上游适配与录制 / 平台链路（`main.py` + `src/spider.py` + `src/stream.py` + `src/cdn_host_pin.py` + `src/video_postprocess.py` + `Dockerfile`）
+
+| # | 改动类型 | 文件或模块路径 | 简要改动说明 | 破坏性变更 | 配置项 / 依赖调整 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 新增功能 | `src/cdn_host_pin.py`、`main.py` | 适配上游 `totootao` 973e5c4：新增快手源站 CDN 节点探测与 `/etc/hosts` 固定（仅 POSIX；本机解析器 + 223.5.5.5/119.29.29.29/114.114.114.114 收集 A 记录候选；与录制同源的 ffmpeg 输入命令拉 1 秒探测；首个可用节点固定并缓存 10 分钟；写失败/全失败/异常/atexit 恢复 hosts），`_pin_kuaishou_cdn_host` 接入 `start_record`（仅快手直播且无代理） | 否 | 否 |
+| 2 | 修改内容 | `Dockerfile` | 适配上游 `e7ed462`：运行阶段向 `/etc/gai.conf` 追加 `precedence ::ffff:0:0/96 100`，容器内 IPv4 优先，规避无 IPv6 出口时 ffmpeg 先连 IPv6 超时（rc=146） | 否 | 是（镜像构建层系统配置） |
+| 3 | 修改内容 | `main.py`、`src/spider.py`、`src/stream.py` | 适配上游 `ringoju1ce` 3496961/290e720：抖音 web/enter「暂无直播间」返回 `no_live_room`；`DouyinStreamUrl` 增字段透传并提前返回 `is_live=False`；`start_record` 轮首归零、轮末 30 分钟复检，命中轮走 `record_success` 不喂熔断错误 | 否 | 否 |
+| 4 | 修改内容 | `src/video_postprocess.py` | 适配上游 `505ae46`：MP4 转码改用同目录 `.remux-<uuid>.tmp` 输出 → `_probe_has_video_stream`（ffprobe 视频轨校验）→ `os.replace` 原子发布；目标 `.mp4` 已存在时显式跳过并保留源文件；校验失败不发布、不删源，`finally` 回收临时文件 | 否 | 否 |
+| 5 | 修改内容 | `main.py` | 适配上游 `a8e257b`：URL_config.ini 两处读取（全量读、监控列表 `readlines`）包入 `file_update_lock`（写入方已持同一把 RLock），防整文件重写半写态误判 | 否 | 否 |
+
+### 模块 2：安全审查整改（2027-01-01，S/M 组）（`main.py` + `src/` + `build_exe.py` + CI / 发布链 + `scripts/`）
+
+| # | 改动类型 | 文件或模块路径 | 简要改动说明 | 破坏性变更 | 配置项 / 依赖调整 |
+| --- | --- | --- | --- | --- | --- |
+| 6 | 修改内容 | `.github/workflows/build-release.yml`、`.github/workflows/ci.yml`、`build_exe.py`、`StopRecording.vbs` | 发布链与构建加固（S-01、M-20/21/26 等，并含 `534c951` 的 warnings 闸门复用与 retry 修正）：移除 `DLR_RUNTIME_SHA256` 静态表整表注入以恢复 `--pin-source adopt`，人工注入时下载 URL/哈希整对回退内置静态表；Release 预建改 `draft: true` 且仅回收本轮新建（`created_this_run`）；发布 zip 按原字节复制 `StopRecording.vbs`；构建下载体与 tar 解压增加字节/成员数上限；VBS 进程名匹配补右边界；CI pytest warnings 闸门复用首轮输出并纳入 stderr | 否（修复发布链缺陷） | 是（CI 发布参数/环境变量注入语义、发布包内容） |
+| 7 | 修改内容 | `src/utils.py`、`src/logger.py`、`src/spider.py`、`src/stream_select.py` | 凭据脱敏与 SSRF / 选源边界整改（M-01~M-08、M-34/35 等）：`mask_credentials` 覆盖含多 `@` 口令、JSON 转义键、Cookie 分号段与代理账密；logger 统一 patcher 覆盖 traceback 异常文本；跨域 m3u8 与抖音 HTML 兜底按目标 host 剥 Cookie；SOOP 接口改 HTTPS；spider 尾斜杠/`#`/`codec` 参数拼接与子串路由修正；`stream_select` HLS 302 相对分片基址与 h265 候选保护顺序修复 | 否 | 否 |
+| 8 | 修改内容 | `src/web_api.py`、`src/web_config.py`、`msg_push.py`、`src/proxy.py`、`src/config_io.py` | Web / 配置 / 推送 / 网络安全整改（M-05/09/10/11/12/13/15/27/28 等）：Bearer token 绑定口令指纹与配置文件，SSE 计数随响应释放并设并发上限，`web_password` 一律按明文哈希；敏感键脱敏补 `cookie/session/auth/webhook`；配置写回改行级单键补写并处理续行，备份脱敏覆盖节首缩进键；SMTP 支持 `host:port` 拆分且 STARTTLS 失败中止明文发送；代理环境变量候选解析与坏候选回退；DNS 解析线程有界槽位 | 否 | 否 |
+| 9 | 修改内容 | `main.py`、`web.py`、`src/gui_qt/main_window.py`、`src/gui_qt/recorder.py`、`src/gui_qt/settings_dialog.py`、`src/ui_scale.py`、`src/ui_theme.py`、`src/utils.py`、`src/logger.py` | 录制 / GUI / Web 入口健壮性整改（M-29~M-33、M-47~M-51）：`start_record` 弹幕 `stop()` 异常后仍清理 ffmpeg 与注册表；`_record_output_bytes` 的 `-1` 判零产物失败；录制后等待不覆盖 `+60s` 退避；`_app_root` / `script_path` 支持 pip console_script；GUI 字体偏好启动应用、配置读取捕 `UnicodeDecodeError`、设置冲突补 `reload`、录制输出空闲 1s 冲刷并清理陈旧 PID；`web.py` 保存/恢复 SIGINT 且线程启动异常收敛；库函数不再 `import main` 触发顶层副作用 | 否 | 否 |
+| 10 | 修改内容 | `rust/src/lib.rs`、`rust/Cargo.toml`、`pyrightconfig.json` | Rust 差分与静态配置修复（M-16/40/41 等）：Tars `skip` 负长度校验与 Python 对齐，`is_valid_ipv6` 空组判定与正则缓存上限修正，`clean_name` 空白判定收敛；`Cargo.toml` `license-file` 改指 `../LICENSE`；`pyrightconfig.json` 移除非法 `license` 键，`basedpyright` 恢复正常退出码 | 否 | 是（Cargo 元数据路径、pyright 配置字段移除） |
+| 11 | 修改内容 | `scripts/agent_hook_guard.py`、`scripts/check_annotations.py`、`scripts/run_gates.py`、`scripts/sync_metadata.py`、`scripts/smoke_test.py`、`scripts/douyin_live_recorder_standalone.py` | 门禁脚本与独立副本加固（M-17/18/19/24/25/42/43/52~54）：守卫拦截引号拼接受保护目录与 `uv pip install --reinstall`，消除 `_RECURSIVE_FORCE_RE` ReDoS；注释等价校验识别 JS 正则与 HTML `<!--`；`run_gates` 写守卫识别路径解释器/复合命令、超时杀进程树且超时 rc=2；`sync_metadata --check` 比对依赖集合；`smoke_test` 非对象 JSON 不静默通过；独立副本补首请求内网闸、跨源剥头、公共后缀域判与日志脱敏 | 否（修复门禁假绿；脚本退出码契约收紧） | 是（维护脚本行为/退出码契约，非运行时依赖） |
+
+### 模块 3：审查轻微项 L-01~L-06 整改（`534c951`）（产品代码 + 前端 + 工具链）
+
+| # | 改动类型 | 文件或模块路径 | 简要改动说明 | 破坏性变更 | 配置项 / 依赖调整 |
+| --- | --- | --- | --- | --- | --- |
+| 12 | 修改内容 | `.gitignore`、`.dockerignore`、`.pre-commit-config.yaml`、`.github/actions/retry/action.yml`、`.github/workflows/issue-translator.yml`、`build_exe.py`、`StopRecording.vbs` | 构建 / CI / 仓库卫生（L-05~L-06）：`build_exe` 签名档 URL 主机白名单与响应体积上限、Windows node zip 成员白名单/上限；`StopRecording.vbs` 补 `Dictionary.Exists` 与 taskkill 返回码判定；`.gitignore` / `.dockerignore` 同步临时文件族并删除空规则；pre-commit 两个文件修正钩子排除 `src/javascript/`；retry 动作末次失败不再 sleep；issue-translator 加 `timeout-minutes: 10` | 否 | 是（pre-commit 排除面、CI 超时/动作行为） |
+| 13 | 删除项 | `src/spider.py`、`main.py`、`src/gui_qt/pages/dashboard.py`、`src/gui_qt/settings_dialog.py`、`src/gui_qt/main_window.py`、`src/gui_qt/recorder.py`、`scripts/check_skill_agents_consistency.py`、`scripts/douyin_live_recorder_standalone.py`、`src/javascript/liveme.js`、`src/javascript/migu.js`、`src/javascript/x-bogus.js` | 死代码 / 死分支 / 死参数清理（L-01~L-03）：删除 spider 死导入、重复赋值与死防御分支，dashboard 死常量，GUI 死常量/不可达分支与停止线程 in-flight 清理，standalone 死 `--loop`，check_skill 永不写入的 warnings；JS 签名脚本补隐式全局声明并同步 `_JS_SHA256_EXPECTED` 钉定 | 否 | 是（JS 签名脚本哈希钉定同步；无配置项） |
+| 14 | 修改内容 | `src/__init__.py`、`src/async_http.py`、`src/collector.py`、`src/cookie_cache.py`、`src/danmaku_monitor.py`、`src/ffmpeg_install.py`、`src/ffmpeg_linux_download.py`、`src/ffmpeg_master_download.py`、`src/ffmpeg_proc.py`、`src/node_install.py`、`src/platforms/_tars.py`、`src/platforms/bilibili.py`、`src/platforms/twitch.py`、`src/recorder_status.py`、`src/room.py`、`src/scheduler.py`、`src/startup_cleanup.py`、`src/stream.py`、`src/stream_select.py`、`src/sync_http.py`、`src/ui_fonts.py`、`src/ui_icons.py`、`src/web_models.py`、`src/web_tray.py`、`src/ws_client.py`、`src/gui_qt/pages/danmaku.py`、`scripts/check_coverage.py` | L-01~L-06 其余解析/缓存/并发/边界修复：带宽排序与域名抓取收编单 helper、`cookie_cache` 返回 dict 副本并抽 `_deliver_value`、`async_http` 客户端缓存键纳入 `effective_proxy`、正则 `#` 终止符、L0001 重试复查 `statusCd`、URL 替换计数、proxy IPv6 校验、`logger.__all__` 补 `script_path`、`src/__init__.py` 走 `parse_config_bool`、`check_coverage` 非 dict 汇总退 rc=2、三处安装器 `install_lock` 重入先放 guard、TOFU 基准改原子写、平台空值/类型与超时兜底、`ws_client` / `collector` 取消与关闭边界、`web_models` / `web_tray` / `ui_icons` / `ui_fonts` 小修 | 否 | 否 |
+| 15 | 修改内容 | `index.html`、`web/index.html`、`web/app.js`、`web/motion.js`、`tests/frontend/test_regression_gates.mjs` | 前端与根播放页（L-05~L-06）：`web/app.js` 掩码限定/列表代次/语言重渲染/保存重入闸/弹幕流保护/延后释放 ObjectURL、无障碍 label/aria-label；`web/motion.js` 回退定时器改 16ms 且可取消；根 `index.html` 仅对 URL 前缀做 `httpToHttps`；前端回归锁同步 | 否 | 否 |
+
+### 模块 4：国际化（i18n）与主入口文案（`main.py` + `i18n.py` + `i18n/`）
+
+| # | 改动类型 | 文件或模块路径 | 简要改动说明 | 破坏性变更 | 配置项 / 依赖调整 |
+| --- | --- | --- | --- | --- | --- |
+| 16 | 修改内容 | `i18n.py`、`main.py`、`i18n/zh_CN/LC_MESSAGES/zh_CN.po`、`i18n/zh_CN/LC_MESSAGES/zh_CN.mo`、`i18n/en_US.json`、`i18n/en_GB.json`、`i18n/zh_TW.yaml` | 四语目录与主入口文案同步：上游适配新增 7 条日志（快手 CDN 5 + 后处理 2）、`534c951` 更新 SMTP 文案、本轮补齐 9 条（`弹幕采集器停止异常: {type_name}: {e}`、CLI 直播间网址输入提示、7 条 ffmpeg 退出码提示）；`main.py` 3 处 logger f-string 改 `i18n.tr`、输入提示与退出码提示接 `tr` 查表；`i18n.py::set_language` 加锁原子替换语言码与翻译函数（M-17）；四语键集合一致（各 929 键、占位符 0 差异），重编译 `zh_CN.mo`（930 条含头部） | 否 | 否 |
+
+### 模块 5：许可证、元数据与文档同步（`LICENSE` + `pyproject.toml` + `AGENTS.md` + `README*.md` + `CODE_WIKI*.md` + `docker-compose.yaml` + egg-info + `docs/`）
+
+| # | 改动类型 | 文件或模块路径 | 简要改动说明 | 破坏性变更 | 配置项 / 依赖调整 |
+| --- | --- | --- | --- | --- | --- |
+| 17 | 修改内容 | `LICENSE`、`pyproject.toml`、`AGENTS.md`、`README.md`、`README_EN.md`、`CODE_WIKI.md`、`CODE_WIKI_EN.md` | 许可证升级至 MIT + No Capture License (MITNC-1.1)：`LICENSE` 全文更新、`pyproject.toml` `license = "LicenseRef-MITNC-1.1"` 与 `license-files = ["LICENSE"]`；AGENTS、README 双语徽章/声明、CODE_WIKI 双语项目基本信息同步 | 是（许可证条款与 SPDX 标识变更，授权范围变化） | 是（许可元数据字段） |
+| 18 | 修改内容 | `docker-compose.yaml`、`README.md`、`README_EN.md`、`CODE_WIKI.md`、`CODE_WIKI_EN.md` | Docker 卷挂载说明同步（M-22 文档面）：`config` 保留宿主机 bind mount，`downloads` / `logs` / `backup_config` 使用命名卷 `dlr_downloads` / `dlr_logs` / `dlr_backup_config`（首次创建继承镜像内 `recorder:recorder` 属主）；compose 头注释与中英 README / CODE_WIKI 数据挂载段同步 | 是（compose 默认卷挂载语义由 bind 改命名卷，既有宿主机目录数据需迁移） | 是（compose volumes 定义） |
+| 19 | 修改内容 | `DouyinLiveRecorder.egg-info/PKG-INFO`、`DouyinLiveRecorder.egg-info/SOURCES.txt`、`DouyinLiveRecorder.egg-info/top_level.txt` | 重建 egg-info 派生元数据：`License-Expression` 更新为 `LicenseRef-MITNC-1.1`、内嵌 README 与新版 `README.md` 对齐；`SOURCES.txt` 补 `src/cdn_host_pin.py`、`tests/test_cdn_host_pin.py`、`tests/test_review_20261226_regressions.py`；`top_level.txt` 补 `cdn_host_pin` | 否 | 是（生成元数据随 `pyproject.toml` 重算） |
+| 20 | 修改内容 | `docs/agent-reference/project-structure.md`、`docs/changelog/code-wiki-history-zh.md`、`docs/changelog/code-wiki-history-en.md`、`docs/worklog/CODE_REVIEW_2026-12-26.md`、`docs/worklog/CODE_REVIEW_2027-01-01.md`、`CODE_WIKI.md`、`CODE_WIKI_EN.md` | 文档与归档：目录树补 `cdn_host_pin.py`；双语归档卷追加 2026-12-26 与 2027-01-01 三条记录；归档两份代码审查报告（`CODE_REVIEW_2026-12-26`、`CODE_REVIEW_2027-01-01`）；本次补写 2027-01-01 按模块改动总览（中英镜像） | 否 | 否 |
+
+### 模块 6：测试与回归锁（`tests/`）
+
+| # | 改动类型 | 文件或模块路径 | 简要改动说明 | 破坏性变更 | 配置项 / 依赖调整 |
+| --- | --- | --- | --- | --- | --- |
+| 21 | 新增功能 | `tests/test_cdn_host_pin.py` | 快手源站 CDN 节点固定回归锁（23 条：平台/代理门控、IP 字面量、缓存与过期重探、全失败恢复、标记行匹配、DNS 报文解析、探测命令与接线、Dockerfile gai.conf 锁） | 否 | 否 |
+| 22 | 新增功能 | `tests/test_review_20261226_regressions.py` | 上轮审查整改回归锁（随 2027-01-01 整改加强 S-01、ICO、VBS、pre-commit 等断言，避免假绿） | 否 | 否 |
+| 23 | 修改内容 | `tests/test_agent_hook_guard.py`、`tests/test_config_io_update_file.py`、`tests/test_danmaku_monitor.py`、`tests/test_ffmpeg_linux_download.py`、`tests/test_pyright_config_parity.py`、`tests/test_regression_net.py`、`tests/test_regression_standalone.py`、`tests/test_spider.py`、`tests/test_stream.py`、`tests/test_tars_frames.py`、`tests/test_ui_icons.py`、`tests/test_utils.py`、`tests/test_video_postprocess.py` | 既有测试与回归锁同步：覆盖守卫、配置写回、弹幕、下载上限、配置同源、网络边界、独立副本、Tars、ICO、脱敏、视频后处理、抖音无直播间、MP4 校验发布等新行为 | 否 | 否 |
 
 ## 更新日志
 

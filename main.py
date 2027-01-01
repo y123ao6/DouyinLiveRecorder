@@ -992,21 +992,29 @@ def _submit_postprocess(func: Callable[..., Any], path: str, delete_origin: bool
 # ffmpeg 退出码的 errno 语义提示：Windows 上拿到的是无符号 32 位值（-22 → 4294967274），
 # 直接打印无法定位方向。只收录实测出现过或语义明确的取值，未知值返回空串。
 # -22 同时覆盖「容器/编码错配」与「输入选项解析失败」两类成因（如 -reconnect* 缺值）。
-_FFMPEG_ERRNO_HINTS: dict[int, str] = {
-    -22: " (EINVAL：无效参数，常见于容器/编码不匹配（如 HEVC 写进 ipod 容器）或输入选项解析失败)",
-    -11: " (EAGAIN：输出写入被阻塞，多为磁盘 IO 或管道背压)",
-    -2: " (ENOENT：输入地址或输出路径不存在)",
-    -109: " (EBADF：连接被对端重置，多为 CDN 断流)",
-    1: " (ffmpeg 常规错误，详见上方 ffmpeg 输出)",
-    2: " (命令行参数错误)",
-    255: " (ffmpeg 初始化失败/被中断)",
-}
+# 每条提示经 i18n.tr() 查表（先查表后返回，语言热切换后下一次错误即换语言），前导空格在拼接处补。
+def _ffmpeg_errno_hint(return_code: int) -> str:
+    if return_code == -22:
+        return " " + i18n.tr("(EINVAL：无效参数，常见于容器/编码不匹配（如 HEVC 写进 ipod 容器）或输入选项解析失败)")
+    if return_code == -11:
+        return " " + i18n.tr("(EAGAIN：输出写入被阻塞，多为磁盘 IO 或管道背压)")
+    if return_code == -2:
+        return " " + i18n.tr("(ENOENT：输入地址或输出路径不存在)")
+    if return_code == -109:
+        return " " + i18n.tr("(EBADF：连接被对端重置，多为 CDN 断流)")
+    if return_code == 1:
+        return " " + i18n.tr("(ffmpeg 常规错误，详见上方 ffmpeg 输出)")
+    if return_code == 2:
+        return " " + i18n.tr("(命令行参数错误)")
+    if return_code == 255:
+        return " " + i18n.tr("(ffmpeg 初始化失败/被中断)")
+    return ""
 
 
 # 退出码归一化为有符号 errno：仅超出 32 位有符号正区间时做补码换算，正常小退出码原样返回。
 def _describe_return_code(return_code: int) -> str:
     signed_rc = return_code - (1 << 32) if return_code > 0x7FFFFFFF else return_code
-    return f"{signed_rc}{_FFMPEG_ERRNO_HINTS.get(signed_rc, '')}"
+    return f"{signed_rc}{_ffmpeg_errno_hint(signed_rc)}"
 
 
 # 输出侧本地失败只有一条判据：输出父目录当前不存在（判定点见 check_subprocess 失败分支）。
@@ -1397,7 +1405,13 @@ def check_subprocess(
                     try:
                         danmaku_collector.stop()
                     except Exception as _dm_err:
-                        logger.warning(f"弹幕采集器停止异常: {type(_dm_err).__name__}: {_dm_err}")
+                        logger.warning(
+                            i18n.tr(
+                                "弹幕采集器停止异常: {type_name}: {e}",
+                                type_name=type(_dm_err).__name__,
+                                e=_dm_err,
+                            )
+                        )
                 _ = terminate_ffmpeg_process(process)
                 unregister_ffmpeg_process(process)
                 clear_record_info(record_name, record_url)
@@ -1429,7 +1443,13 @@ def check_subprocess(
                     try:
                         danmaku_collector.stop()
                     except Exception as _dm_err:
-                        logger.warning(f"弹幕采集器停止异常: {type(_dm_err).__name__}: {_dm_err}")
+                        logger.warning(
+                            i18n.tr(
+                                "弹幕采集器停止异常: {type_name}: {e}",
+                                type_name=type(_dm_err).__name__,
+                                e=_dm_err,
+                            )
+                        )
 
                 success = terminate_ffmpeg_process(process)
                 if not success:
@@ -1452,7 +1472,13 @@ def check_subprocess(
             try:
                 danmaku_collector.stop()
             except Exception as _dm_err:
-                logger.warning(f"弹幕采集器停止异常: {type(_dm_err).__name__}: {_dm_err}")
+                logger.warning(
+                    i18n.tr(
+                        "弹幕采集器停止异常: {type_name}: {e}",
+                        type_name=type(_dm_err).__name__,
+                        e=_dm_err,
+                    )
+                )
         # Popen 之后仍有未包装的抛错点（弹幕/字幕线程 start() 的 RuntimeError 在 80+ 房间时可达）。
         # 异常路径必须与早退路径同样收敛：终止 + 注销 + 清录制状态；否则孤儿 ffmpeg 不进守护循环，
         # 用户点停止/注释都杀不到它，注册表只增不清、recording 留下幽灵条目。
@@ -5305,7 +5331,7 @@ def main(non_interactive: bool = False) -> None:
                     if _interruptible_sleep(5):
                         time.sleep(3)
                     continue
-                input_url = input("请输入要录制的主播直播间网址（尽量使用PC网页端的直播间地址）:\n")
+                input_url = input(i18n.tr("请输入要录制的主播直播间网址（尽量使用PC网页端的直播间地址）:\n"))
                 # 新建 URL_config.ini 与 config.ini 同口径走 atomic_write_text：
                 # 裸 open("w") 按 umask 落 0644，而该文件可含 user:pass@ 自定义流地址，
                 # Linux/Docker 下新建即全局可读。

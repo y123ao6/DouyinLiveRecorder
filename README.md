@@ -4,7 +4,7 @@
 
 ## 💡 简介
 
-[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
 [![Python Version](https://img.shields.io/badge/python-v3.14%2B%7Cv3.15%2B-blue?logo=python)](https://www.python.org/downloads/)
 [![Node.js Version](https://img.shields.io/badge/node.js-LTS_v24%2B%7CLTS_V26%2B-blue?logo=node.js)](https://nodejs.org/en/download)
 [![FFmpeg Version](https://img.shields.io/badge/ffmpeg-v9.1%2B-blue?logo=ffmpeg)](https://www.ffmpeg.org/download.html)
@@ -724,11 +724,15 @@ docker compose --profile gui up -d
 
 ```yaml
 volumes:
-  - ./config:/app/config:rw          # 配置文件目录（必需）
-  - ./downloads:/app/downloads:rw    # 录制文件下载目录（必需）
-  - ./logs:/app/logs:rw              # 运行日志目录
-  - ./backup_config:/app/backup_config:rw  # 配置备份目录
+  - ./config:/app/config:rw          # 配置文件目录（必需，宿主机 bind mount）
+  - dlr_downloads:/app/downloads     # 录制文件下载目录（命名卷）
+  - dlr_logs:/app/logs               # 运行日志目录（命名卷）
+  - dlr_backup_config:/app/backup_config  # 配置备份目录（命名卷）
 ```
+
+> downloads / logs / backup_config 使用命名卷（首次创建继承镜像内 `recorder:recorder` 属主），
+> 避免 Linux 宿主 bind mount 被 dockerd 以 root:root 建目录导致非 root 进程写失败（M-22）；
+> 卷名在 `docker-compose.yaml` 底部 `volumes` 段声明。
 
 ### 端口映射
 
@@ -956,7 +960,7 @@ brew install node
 
 ## 📄 许可证
 
-本项目基于 [MITNC-1.0 License](LICENSE) 开源，欢迎 Star 和 Fork！
+本项目基于 [MITNC-1.1 License](LICENSE) 开源，欢迎 Star 和 Fork！
 
 ## ⏳ 更新日志
 
