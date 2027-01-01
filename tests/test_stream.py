@@ -294,6 +294,21 @@ class TestGetDouyinStreamUrl:
         mock_status.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_no_live_room_flag_passthrough(self) -> None:
+        # 上游 3496961 适配：spider 判定「主播存在但无直播间」返回的 no_live_room 标记必须
+        # 原样透传并提前返回（is_live=False）。不透传会被 status 缺省值 4 吞成普通未开播，
+        # 主循环无法区分「暂无直播间」与「解析失败」，退化为每轮 record_error 污染熔断统计。
+        from src.stream import get_douyin_stream_url
+
+        with patch("src.stream.get_response_status", new_callable=AsyncMock) as mock_status:
+            result = await get_douyin_stream_url({"anchor_name": "主播", "no_live_room": True})
+        assert result["no_live_room"] is True
+        assert result["is_live"] is False
+        assert result["anchor_name"] == "主播"
+        # 提前返回必须发生在 status 判定之前：不得触发网络可用性校验
+        mock_status.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_live_with_flv_and_m3u8(self) -> None:
         # status=2 + flv/m3u8 数据 → 正确选中画质并返回流地址。
         from src.stream import get_douyin_stream_url

@@ -861,19 +861,28 @@ async def get_douyin_web_stream_data(
                 raise Exception(f"API returned status_code={status_code}, msg={status_msg}")
             json_data = cast(dict[str, object], parsed.get("data") or {})
             inner_list = json_data.get("data")
+            user_info = cast(dict[str, object], json_data.get("user") or {})
+            # .get("nickname") 只挡「键缺失」，抖音显式返回 "nickname": null
+            # （游客态被风控/主页态房间）时取到 None 并写进结果 dict；下游 clean_name(None) 当场
+            # AttributeError（src/stream_select.py 的 clean_name 首行 input_text.strip()），整轮解析
+            # 被兜成「获取失败」且该轮已按成功样本上报熔断统计。文件内新代码统一走 _dig_str。
+            nickname = _dig_str(user_info, "nickname")
             if not inner_list:
+                # 上游 3496961（ringoju1ce，2026-12-15）：主播存在但当前没有直播间——web/enter
+                # 返回空 data 列表且 enter_room_id 为空串、room_status==2。这一形态不是解析失败：
+                # 旧逻辑抛错 → HTML 回退也拿不到房间 → 兜成 {"anchor_name": ""}，主循环每轮记
+                # record_error，对「主页可开直播但没开」的正常账号会吃满抖音 host 的熔断预算，
+                # 连累同 host 其它房间的探测。三条件全满足才返回 no_live_room 标记
+                # （交 stream.py 透传、主循环按未开播长等待），其余仍走 raise + HTML 回退。
+                if nickname and json_data.get("enter_room_id") == "" and json_data.get("room_status") == 2:
+                    return {"anchor_name": nickname, "no_live_room": True}
                 # 进 raise 的 URL 一律先过 utils.mask_credentials。
                 # @trace_error_decorator 落日志时对异常原文不做任何脱敏，而调用方透传的房间地址
                 # 可能挂着 token/ttwid/cookie 类查询参数（pwd/session 均在 utils._SECRET_KEYS 表内），
                 # 明文抛出即等于把凭据写进 logs/streamget.log（300 KB 轮转保留多份 = 长期落盘）。
                 raise Exception(f"{utils.mask_credentials(url)} VR live is not supported or room not found")
             room_data = cast(dict[str, object], cast(list[object], inner_list)[0])
-            user_info = cast(dict[str, object], json_data.get("user") or {})
-            # .get("nickname") 只挡「键缺失」，抖音显式返回 "nickname": null
-            # （游客态被风控/主页态房间）时取到 None 并写进结果 dict；下游 clean_name(None) 当场
-            # AttributeError（src/stream_select.py 的 clean_name 首行 input_text.strip()），整轮解析
-            # 被兜成「获取失败」且该轮已按成功样本上报熔断统计。文件内新代码统一走 _dig_str。
-            room_data["anchor_name"] = _dig_str(user_info, "nickname")
+            room_data["anchor_name"] = nickname
             return room_data
 
         room_data: dict[str, object] | None = None

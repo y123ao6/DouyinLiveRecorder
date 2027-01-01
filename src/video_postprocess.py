@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import time
+import uuid
 
 from loguru import logger
 
@@ -270,6 +271,38 @@ def segment_video(
         logger.error(i18n.tr("An unknown error occurred: {e}", e=e))
 
 
+# 上游 505ae46（ringoju1ce，2026-12-17）：ffprobe 探第一路视频流，判定转码产物是否可发布。
+# ffmpeg rc==0 不代表产物可用：磁盘写满尾部截断、编码器中途异常都可能以 0 退出，留下的 .mp4
+# 缺 moov 或无视频轨；旧逻辑照常删源发布，等于把已录到的内容毁掉。探针只读头部（-show_entries
+# stream=codec_type），大文件也很快；ffprobe 缺失/卡死按「校验不通过」处理——宁可保留源文件
+# 让用户重转，也不发布坏产物。返回 bool 而非抛错：调用方以「不发布」为唯一失败语义。
+def _probe_has_video_stream(path: str) -> bool:
+    try:
+        probe = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=codec_type",
+                "-of",
+                "csv=p=0",
+                path,
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            startupinfo=get_startup_info(main.os_type),
+            timeout=60,
+        )
+    except OSError, subprocess.TimeoutExpired:
+        return False
+    return probe.returncode == 0 and "video" in probe.stdout.splitlines()
+
+
 # 把 converts_file_path 转封装为同名 .mp4（全局 converts_to_h264 开启时重编码为 h264）；
 # is_original_delete=True 时删除源文件；timeout 为总等待秒数，None 表示按源文件体积自动放大
 # 。失败/超时会清理本次生成的半成品 .mp4 并保留源文件，无返回值
@@ -278,14 +311,33 @@ def converts_mp4(converts_file_path: str, is_original_delete: bool = True, timeo
     # 否则 basedpyright 判 possibly unbound、且早期异常（如体积读取）会误删无关文件。
     # 「调用前已存在的产物集合」快照已收敛到 _run_postprocess_command，三入口共用。
     out_path = ""
+    # publish_tmp 是 ffmpeg 的实际输出目标（同目录临时名）。非空表示「尚未发布」，finally 统一
+    # 回收半成品；os.replace 发布成功后立即置空，防止误删已改名的正式产物。先落临时文件再校验、
+    # 校验通过才 os.replace（上游 505ae46）：转码窗口内正式名不再出现写一半的 .mp4，播放器 /
+    # 面板不会读到不可播文件。
+    publish_tmp = ""
     try:
         if os.path.exists(converts_file_path) and os.path.getsize(converts_file_path) > 0:
             out_path = converts_file_path.rsplit(".", maxsplit=1)[0] + ".mp4"
+            if os.path.exists(out_path):
+                # 上游 505ae46 同款显式跳过：旧实现靠 -n 让 ffmpeg 非零退出达成「不覆盖」，
+                # 但日志是笼统的 conversion error，排查方向被误导成转码失败；目标已存在
+                # 属预期场景（上次转码已完成），按警告提示并保留源文件即可。
+                logger.warning(
+                    i18n.tr(
+                        "[后处理]跳过转码，目标文件已存在，源文件保留: {out_path} <- {source_path}",
+                        out_path=out_path,
+                        source_path=converts_file_path,
+                    )
+                )
+                return
             re_encoding = bool(main.converts_to_h264)
+            publish_tmp = os.path.join(os.path.dirname(out_path) or ".", f".remux-{uuid.uuid4().hex}.tmp")
             if re_encoding:
                 main.color_obj.print_colored("正在转码为MP4格式并重新编码为h264\n", main.color_obj.YELLOW)
                 # 补 `-n`（覆盖同名 .mp4 时不询问；无 stdin → read EOF 等同选 N，会走满 600s 超时
                 # 才被回收）。开弹幕 + 分段 + 转码的组合下**每个分段**都触发一次 600s 挂死。
+                # 临时名带 uuid 后该场景实际不会再发生，保留属防御性写法。
                 ffmpeg_command = [
                     "ffmpeg",
                     "-i",
@@ -303,7 +355,7 @@ def converts_mp4(converts_file_path: str, is_original_delete: bool = True, timeo
                     "-f",
                     "mp4",
                     "-n",
-                    out_path,
+                    publish_tmp,
                 ]
             else:
                 main.color_obj.print_colored("正在转码为MP4格式\n", main.color_obj.YELLOW)
@@ -318,14 +370,27 @@ def converts_mp4(converts_file_path: str, is_original_delete: bool = True, timeo
                     "-f",
                     "mp4",
                     "-n",
-                    out_path,
+                    publish_tmp,
                 ]
             _run_postprocess_command(
                 ffmpeg_command,
-                out_path,
+                publish_tmp,
                 converts_file_path,
                 timeout=_convert_timeout(converts_file_path, re_encoding, timeout),
             )
+            # 校验通过才发布：失败路径保留源文件（源在，用户可重转）；发布用 os.replace，
+            # 同卷原子替换，不存在「正式名出现写一半」的中间态。
+            if not _probe_has_video_stream(publish_tmp):
+                logger.error(
+                    i18n.tr(
+                        "[后处理]转码产物无可用视频轨，不发布，源文件保留: {source_path} -> {out_path}",
+                        source_path=converts_file_path,
+                        out_path=out_path,
+                    )
+                )
+                return
+            os.replace(publish_tmp, out_path)
+            publish_tmp = ""
             if is_original_delete:
                 time.sleep(1)
                 if os.path.exists(converts_file_path):
@@ -341,6 +406,14 @@ def converts_mp4(converts_file_path: str, is_original_delete: bool = True, timeo
         logger.error(i18n.tr("Error occurred during conversion: {e}", e=e))
     except Exception as e:
         logger.error(i18n.tr("An unknown error occurred: {e}", e=e))
+    finally:
+        # 发布成功后 publish_tmp 已置空；失败/校验不通过/异常路径在此回收半成品临时文件
+        # （_run_postprocess_command 的失败清理针对「快照后新增」的匹配项，与本处互为兜底）。
+        if publish_tmp and os.path.exists(publish_tmp):
+            try:
+                os.remove(publish_tmp)
+            except OSError:
+                pass
 
 
 # 把 converts_file_path 抽取音轨转为同名 320k .m4a；is_original_delete=True 时删除源文件，无返回值

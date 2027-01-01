@@ -3,11 +3,13 @@
 # 全部离线：ffmpeg 由 _run_ffmpeg_checked 的替身模拟，不启动真实进程。
 #
 # 锁定的不变量：
-#   ① 失败/超时后必须删除**本次调用生成**的半截 .mp4（重编码路径无 +faststart，
+#   ① 失败/超时后必须删除**本次调用生成**的半截产物（重编码路径无 +faststart，
 #      被杀后 moov 缺失、完全不可播），并明确「源文件已保留」；
-#   ② 调用前同名 .mp4 已存在时不得删（那可能是上一次的成功产物）；
+#   ② 调用前同名 .mp4 已存在时不得删、不得重转（那可能是上一次的成功产物）；
 #   ③ 默认超时随源文件体积线性放大（固定 600s 对 1800s 分段的重编码不够），
-#      显式传入的 timeout 优先。
+#      显式传入的 timeout 优先；
+#   ④ 上游 505ae46 适配：ffmpeg 实际输出到同目录临时文件，ffprobe 校验通过才
+#      os.replace 发布正式名——rc==0 但产物无视频轨时不得发布、不得删源。
 
 import subprocess
 import types
@@ -47,21 +49,28 @@ def _install_runner(
     out_path: Path,
     error: BaseException | None,
     write_partial: bool = True,
+    probe_ok: bool = True,
 ) -> dict[str, Any]:
     recorded: dict[str, Any] = {}
 
     def _fake_run(command: list[str], timeout: int = 600) -> str:
         recorded["timeout"] = timeout
         recorded["command"] = command
+        # 输出目标取命令末位（上游 505ae46 适配后 ffmpeg 写同目录临时文件，不再直接写正式名）：
+        # 替身跟着命令走，才能锁住「临时文件 → 校验 → 发布」的链路形状。
+        target = Path(command[-1])
+        recorded["ffmpeg_output"] = str(target)
         if write_partial:
             # 模拟 ffmpeg 已经写了一半输出（大小可观但不可播）
-            out_path.write_bytes(b"ftyp-partial" * 64)
+            target.write_bytes(b"ftyp-partial" * 64)
         if error is not None:
             raise error
-        out_path.write_bytes(b"complete-mp4")
+        target.write_bytes(b"complete-mp4")
         return ""
 
     monkeypatch.setattr(vp, "_run_ffmpeg_checked", _fake_run)
+    # ffprobe 探针打桩：默认「校验通过」；probe_ok=False 模拟 rc==0 但无视频轨的坏产物
+    monkeypatch.setattr(vp, "_probe_has_video_stream", lambda _p: probe_ok)
     return recorded
 
 
@@ -76,10 +85,13 @@ def test_partial_output_deleted_on_timeout(tmp_path: Path, monkeypatch: pytest.M
     assert not out.exists(), "超时后仍留下半成品 .mp4（无 moov、不可播）"
     assert src.exists(), "源文件必须保留（is_original_delete 分支未走到）"
     assert recorded["timeout"] == 1
+    # 输出目标必须是临时文件而不是正式名：正式名只在 os.replace 发布时出现
+    assert Path(recorded["ffmpeg_output"]).name.startswith(".remux-")
 
 
 def test_pre_existing_output_not_deleted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # 同名 .mp4 在本次调用前就存在 → 不删：本次只是覆盖失败，删掉等于毁掉可用产物
+    # 同名 .mp4 在本次调用前就存在 → 上游 505ae46 适配后的显式跳过：不重转、不删、不覆盖，
+    # 源文件一并保留（旧实现靠 ffmpeg -n 非零退出达成，日志是笼统的 conversion error）
     src = _make_source(tmp_path)
     out = tmp_path / "live_000.mp4"
     out.write_bytes(b"previous-good-file")
@@ -117,7 +129,26 @@ def test_success_keeps_output_and_deletes_source(tmp_path: Path, monkeypatch: py
     vp.converts_mp4(str(src), is_original_delete=True, timeout=60)
 
     assert out.exists()
+    assert out.read_bytes() == b"complete-mp4"
     assert not src.exists()
+
+
+def test_invalid_output_not_published_and_source_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 上游 505ae46 适配的核心场景：ffmpeg rc==0 但产物无视频轨（磁盘满截断等）——
+    # 不得发布正式名、不得删源；半成品临时文件必须被回收。
+    src = _make_source(tmp_path)
+    out = tmp_path / "live_000.mp4"
+    _install_runner(monkeypatch, out, None, probe_ok=False)
+    time_shim = types.SimpleNamespace(**vars(vp.time))
+    time_shim.sleep = lambda _s: None
+    monkeypatch.setattr(vp, "time", time_shim)
+
+    vp.converts_mp4(str(src), is_original_delete=True, timeout=60)
+
+    assert not out.exists(), "校验不通过的产物不得出现在正式名上"
+    assert src.exists(), "发布被拦下时源文件必须保留（用户可重转）"
+    leftovers = [p.name for p in tmp_path.iterdir() if p.name.startswith(".remux-")]
+    assert leftovers == [], "校验失败后必须回收 .remux-* 临时文件"
 
 
 def test_default_timeout_scales_with_source_size(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

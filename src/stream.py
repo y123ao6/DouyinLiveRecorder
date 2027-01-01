@@ -40,11 +40,13 @@ _PadT = TypeVar("_PadT")
 
 
 # ---- 各平台 json_data 结构类型（仅用于静态类型检查，运行时完全透明）----
-# 抖音解析结果结构：status=2 表示直播中，stream_url 内含 flv/hls 拉流映射
+# 抖音解析结果结构：status=2 表示直播中，stream_url 内含 flv/hls 拉流映射；
+# no_live_room 是「主播存在但当前没有直播间」标记（spider 置位，本模块透传给主循环）
 class DouyinStreamUrl(TypedDict, total=False):
     anchor_name: str | None
     status: int
     stream_url: "DouyinStreamInner"
+    no_live_room: bool
 
 
 class DouyinStreamInner(TypedDict, total=False):
@@ -458,6 +460,12 @@ async def get_douyin_stream_url(
     d = cast(DouyinStreamUrl, cast(object, json_data))
     anchor_name = d.get("anchor_name")
     result: dict[str, object] = {"anchor_name": anchor_name, "is_live": False}
+    # 上游 3496961（ringoju1ce，2026-12-15）透传：spider 已判定「主播存在但无直播间」时
+    # 原样带出 no_live_room 标记并提前返回。不透传的话该标记会被下面的 status 默认值 4
+    # 吞成普通未开播，主循环无法区分「暂无直播间」与「解析失败」。
+    if d.get("no_live_room"):
+        result["no_live_room"] = True
+        return result
     status = d.get("status", 4)
     # 抖音 status 约定：2=直播中；其余值（含默认 4=未开播/轮播）一律按非 live 处理。
     # 不能把"未开播"误判为 live，否则会带着空地址进入录制流程、空跑一路 ffmpeg。

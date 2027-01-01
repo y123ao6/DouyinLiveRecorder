@@ -207,6 +207,46 @@ class TestGetDouyinWebStreamData:
         assert result["anchor_name"] == ""
 
     @pytest.mark.asyncio
+    async def test_no_live_room_signature_returns_flag(self) -> None:
+        # 上游 3496961 适配：data 列表为空 + 主播名非空 + enter_room_id 为空串 + room_status==2
+        # 是「主播存在但当前没有直播间」的固定形态，必须返回 no_live_room 标记而不是抛错——
+        # 抛错会走 HTML 回退再兜成空 anchor，主循环每轮记 record_error 污染抖音 host 熔断。
+        api_response = json.dumps(
+            {
+                "status_code": 0,
+                "data": {"data": [], "user": {"nickname": "主播"}, "enter_room_id": "", "room_status": 2},
+            }
+        )
+        with (
+            patch("src.spider.async_req", new_callable=AsyncMock, return_value=api_response) as mock_req,
+            patch("src.spider._ensure_ttwid", new_callable=AsyncMock, return_value="ttwid=fake"),
+        ):
+            result = await get_douyin_web_stream_data("https://live.douyin.com/7318293442")
+
+        assert result == {"anchor_name": "主播", "no_live_room": True}
+        # 命中标记即短路返回：不得再发起 HTML 回退请求
+        assert mock_req.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_empty_room_list_without_signature_still_falls_back(self) -> None:
+        # 空房间列表但不满足 no_live_room 特征（room_status 非 2）：维持旧行为走 raise + HTML 回退，
+        # 最终兜成空 anchor。防止判定条件被放宽成「空列表一律按暂无直播间」。
+        error_response = json.dumps({"status_code": 0, "data": {"data": [], "user": {"nickname": "主播"}}})
+
+        with (
+            patch(
+                "src.spider.async_req",
+                new_callable=AsyncMock,
+                side_effect=[error_response, error_response, "<html>no data</html>"],
+            ),
+            patch("src.spider._ensure_ttwid", new_callable=AsyncMock, return_value="ttwid=fake"),
+            patch("src.spider.asyncio.sleep", new_callable=AsyncMock),
+        ):
+            result = await get_douyin_web_stream_data("https://live.douyin.com/7318293442")
+
+        assert result["anchor_name"] == ""
+
+    @pytest.mark.asyncio
     async def test_custom_cookies_used(self) -> None:
         # 正常路径：传入自定义cookies时不再调用_ensure_ttwid。
         api_response = json.dumps(

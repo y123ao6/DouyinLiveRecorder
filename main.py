@@ -4020,6 +4020,9 @@ def start_record(
             while True:
                 # 每轮先归零再分派：绝不沿用上一轮遗留的弹幕参数，防止解析短路时把旧值带进录制
                 record_danmaku_args = None
+                # 上游 3496961：本轮是否命中「暂无直播间」形态（见 _resolved 解包处置位），
+                # 轮末等待时长用它分支；先归零防沿用上一轮的旧值
+                no_live_room = False
                 if exit_recording:
                     # 自定义流地址可写成 `https://u:p@host/x.m3u8`，入日志前必须脱敏
                     # （PlayURL.log / streamget.log 轮转保留多份）。静态锁：
@@ -4074,6 +4077,9 @@ def start_record(
                         _interruptible_sleep(max(30.0, float(delay_default)), record_url)
                         continue
                     platform, port_info, record_danmaku_args, new_record_url = _resolved
+                    # 「暂无直播间」标记只有抖音分派会带（spider 的 web/enter 空房间列表判定）；
+                    # 其它平台键恒缺失，bool() 归一避免 Any 直接参与后续判断
+                    no_live_room = platform == "抖音直播" and bool(port_info.get("no_live_room"))
 
                     if anchor_name:
                         if "主播:" in anchor_name:
@@ -4754,6 +4760,12 @@ def start_record(
                     record_finished = False
                 # 不要在此把 x 重置回 num：那会让上面的 +60s 退避永远不生效
 
+                # 上游 3496961：暂无直播间的账号本轮 API 调用是成功的（走 record_success 收口），
+                # 但按通用 delay 探测等于对「没开直播的主页」高频空转请求；固定 30 分钟复检一次
+                # （与上游同值、不引入新配置键）。仍走下方逐秒递减，保留三信号可打断性。
+                if no_live_room:
+                    x = 30 * 60
+
                 # 逐秒递减等待，三信号（URL 被注释 / 退出标志 / 停止录制）任一命中即打断，
                 # 立即回到循环顶；只查 recording_enabled 会让线程耗完整个周期才响应。
                 _stop_signal = False
@@ -5279,8 +5291,12 @@ def main(non_interactive: bool = False) -> None:
                 # errors="ignore"：外部编辑器存成非 text_encoding 时 read() 会抛
                 # UnicodeDecodeError（ValueError 子类），而本 try 只捕 EOFError/OSError/配置错误，
                 # 异常会穿透主循环。与下方 readlines 处保持一致，避免把替换字符塞进 URL。
-                with open(url_config_file, "r", encoding=text_encoding, errors="ignore") as file:
-                    ini_URL_content = file.read().strip()
+                # 上游 a8e257b（ringoju1ce，2026-12-19）：读取也必须持 file_update_lock——
+                # 写入方（update_file/delete_line、Web 面板、录制线程改名回写）持同一把锁做
+                # 整文件重写，无锁读到重写中段会拿到截断内容，把一半房间误判成空配置。
+                with file_update_lock:
+                    with open(url_config_file, "r", encoding=text_encoding, errors="ignore") as file:
+                        ini_URL_content = file.read().strip()
 
             if not ini_URL_content.strip():
                 if non_interactive:
@@ -5610,8 +5626,12 @@ def main(non_interactive: bool = False) -> None:
             url_tuples_list = []
             # 先 readlines 物化为 list 再迭代：循环体内会 truncate 重写整个 URL_config.ini，
             # 边读边写会漏读被截断的后半段；一次性物化也能把 N 次全文件读写降为一次。
-            with open(url_config_file, "r", encoding=text_encoding, errors="ignore") as file:
-                _url_lines = file.readlines()
+            # 上游 a8e257b（ringoju1ce，2026-12-19）：读取持 file_update_lock 与跨线程写入方互斥，
+            # 防读到整文件重写的半写态（锁是 RLock；循环体内的 delete_line/update_file 在锁外
+            # 自行取锁，同线程可重入，不受本次持锁影响）。
+            with file_update_lock:
+                with open(url_config_file, "r", encoding=text_encoding, errors="ignore") as file:
+                    _url_lines = file.readlines()
             for origin_line in _url_lines:
                 try:
                     if origin_line in _line_list:

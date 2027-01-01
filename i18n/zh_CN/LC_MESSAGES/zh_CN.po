@@ -3015,3 +3015,9 @@ msgstr "快手直播源域名 {host} 的候选节点均不可用，恢复默认 
 
 msgid "快手直播源 CDN 节点探测异常（{type_name}: {e}），沿用原 URL: {host}"
 msgstr "快手直播源 CDN 节点探测异常（{type_name}: {e}），沿用原 URL: {host}"
+msgid "[后处理]跳过转码，目标文件已存在，源文件保留: {out_path} <- {source_path}"
+msgstr "[后处理]跳过转码，目标文件已存在，源文件保留: {out_path} <- {source_path}"
+
+msgid "[后处理]转码产物无可用视频轨，不发布，源文件保留: {source_path} -> {out_path}"
+msgstr "[后处理]转码产物无可用视频轨，不发布，源文件保留: {source_path} -> {out_path}"
+

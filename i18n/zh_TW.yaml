@@ -1030,3 +1030,5 @@
 "快手直播源域名 {host} 的节点 {candidate} 实测拉流不可用，尝试下一个": "快手直播源域名 {host} 的節點 {candidate} 實測拉流不可用，嘗試下一個"
 "快手直播源域名 {host} 的候选节点均不可用，恢复默认 DNS 解析": "快手直播源域名 {host} 的候選節點均不可用，恢復預設 DNS 解析"
 "快手直播源 CDN 节点探测异常（{type_name}: {e}），沿用原 URL: {host}": "快手直播源 CDN 節點探測異常（{type_name}: {e}），沿用原 URL: {host}"
+"[后处理]跳过转码，目标文件已存在，源文件保留: {out_path} <- {source_path}": "[後處理]跳過轉碼，目標檔案已存在，源檔保留: {out_path} <- {source_path}"
+"[后处理]转码产物无可用视频轨，不发布，源文件保留: {source_path} -> {out_path}": "[後處理]轉碼產物無可用影片軌，不發布，源檔保留: {source_path} -> {out_path}"

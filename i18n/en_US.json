@@ -916,5 +916,7 @@
   "快手直播源域名 {host} 已固定到可用 CDN 节点 {candidate}": "Pinned Kuaishou live source host {host} to available CDN node {candidate}",
   "快手直播源域名 {host} 的节点 {candidate} 实测拉流不可用，尝试下一个": "Kuaishou live source host {host}: node {candidate} failed the live pull probe, trying next",
   "快手直播源域名 {host} 的候选节点均不可用，恢复默认 DNS 解析": "Kuaishou live source host {host}: all candidate nodes failed, restored default DNS resolution",
-  "快手直播源 CDN 节点探测异常（{type_name}: {e}），沿用原 URL: {host}": "Kuaishou live source CDN node probe failed ({type_name}: {e}); keeping the original URL: {host}"
+  "快手直播源 CDN 节点探测异常（{type_name}: {e}），沿用原 URL: {host}": "Kuaishou live source CDN node probe failed ({type_name}: {e}); keeping the original URL: {host}",
+  "[后处理]跳过转码，目标文件已存在，源文件保留: {out_path} <- {source_path}": "[postprocess] Skipping conversion, target .mp4 already exists, source kept: {out_path} <- {source_path}",
+  "[后处理]转码产物无可用视频轨，不发布，源文件保留: {source_path} -> {out_path}": "[postprocess] Converted .mp4 has no usable video track; publish skipped, source kept: {source_path} -> {out_path}"
 }
