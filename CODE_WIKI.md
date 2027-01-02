@@ -1843,6 +1843,8 @@ python scripts/smoke_test.py -c scripts/smoke_web.json -r smoke_report.html -f h
 > **本节索引**：以下条目的逐字正文已于 2026-10-31 迁入 [归档卷](docs/changelog/code-wiki-history-zh.md) 的「迁入：当前发布周期」一节；本节仅保留标题索引，按标题原文可在归档卷检索。
 >
 
+### v5.0.0 (2027-01-02) — 上游 DLR_4.0.7_e002 适配（来源 asterazur/DouyinLiveRecorder@DLR_4.0.7_e002，2026-01-01 起 118 提交 / 相对共同祖先 add187f8 共 111 文件）：新增 src/fast_retry.py 有界快速重试（4 项配置键、按 URL 跨房间线程交接复用窗口、默认关闭保留旧一次性 30 秒快检）与根级 shutdown_control.py（127.0.0.1 单实例 token 鉴权优雅退出 + `--stop --pid` 早退，不触发 banner/配置读取/日志归档/备份线程）；runtime_events 升至 2.1 并补齐 runtime_stopping/runtime_stopped（信号/外部请求、去重、房间线程排空）；排除 Windows-only Alpha1 依赖完整性/签名/维护锁、便携 Node/FFmpeg 所有权、Douyin ffprobe 验证选源与 Lanzou/7z/持久下载器子系统；依赖零新增，四语 i18n 各 +13 条、zh_CN.mo 960 条，正文见 [归档卷](docs/changelog/code-wiki-history-zh.md)
+
 ### v4.9.0 (2027-01-01) — 上游弹幕烧录链适配移植（来源 zltelaii/DouyinLiveRecorder@feature/douyin-danmaku 基点 add187f8 后 12 提交）：新增 src/danmaku_subtitle.py（jsonl→ASS 渲染纯函数层：滚动飘屏/固定顶部、礼物/表情专属样式、类型白名单含 superChat、钻石门槛、字号）与 src/danmaku_burn.py（ffprobe 探测/ASS 切片/ffmpeg 烧录/分段串行偏移/启动补烧，BurnOptions 参数化零 main 依赖）；collector 新增 <base>.danmaku.jsonl 落盘（复用 SRT 写线程与容错口径）；check_subprocess 收尾挂四分支烧录 + 7 项弹幕烧录配置；utils.read_text_auto 配置编码容错接入三处读取点（记事本 ANSI/GBK 存盘不再启动崩溃）；Dockerfile 加中文字体 + docker/99-danmaku-font.conf 别名；依赖零新增（采集沿用自研 collector，上游 websocket-client 侧不采纳），正文见 [归档卷](docs/changelog/code-wiki-history-zh.md)
 
 ### v4.9.0 (2026-12-21) — 元数据单一事实源全面对账与派生品自动对齐：license 统一 MITNC-1.0（PKG-INFO 改 `License-Expression`、移除与 PEP 639 冲突的 MIT classifier，setuptools 重建由报错恢复 RC=0）；PKG-INFO 内嵌 README 与 README.md 逐字节对齐；`sync_metadata.py --check` 扩展为比对内嵌 README 正文（漂移退 1，含变异验证×2），并纳入 AGENTS 门禁块 / pre-commit / ci.yml 三重拦截，正文见 [归档卷](docs/changelog/code-wiki-history-zh.md)

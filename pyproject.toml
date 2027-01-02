@@ -109,6 +109,7 @@ include = [
     { path = "gui.py", format = ["sdist", "wheel"] },
     { path = "i18n.py", format = ["sdist", "wheel"] },
     { path = "msg_push.py", format = ["sdist", "wheel"] },
+    { path = "shutdown_control.py", format = ["sdist", "wheel"] },
     # package-data 对应面:js 签名脚本(运行时经 node 钉定哈希加载)与 douyin.proto
     # (douyin_pb2.py 的生成源,跨大版本升级 protobuf 前须同代 protoc 重生成,漏列则
     # sdist 只剩生成物没有源定义)。i18n/ 翻译目录不是 Python 包,不进 wheel,随 git
@@ -134,6 +135,7 @@ files = [
     "web.py",
     "i18n.py",
     "msg_push.py",
+    "shutdown_control.py",
     "build_exe.py",
     "scripts",
     "tests",

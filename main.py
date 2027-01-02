@@ -69,6 +69,30 @@ def _fix_encoding() -> None:
 
 _fix_encoding()
 
+
+# 应用根目录：源码运行时是主脚本目录；冻结运行（onedir + _internal）时是 exe 同级目录——
+# config/ ffmpeg/ node/ 等运行时资源在 exe 同级，而 src/ 及依赖在 exe_dir/_internal/。
+# 前置到 --stop 早退之前，使退出命令与主入口共用同一份目录解析口径。
+def _resolve_app_root() -> str:
+    # 供定位 config/ffmpeg/node，不能用 _internal/ 内的模块路径
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.realpath(sys.executable))
+    # M-32：pip console_script 入口的 argv[0] 在 venv Scripts/bin 下，用它推导会把运行时资源
+    # 落进虚拟环境；仅入口名命中三个 console_script 时改用本模块所在项目根（测试经 argv 隔离不受影响）。
+    entry_stem = os.path.splitext(os.path.basename(sys.argv[0]))[0].lower()
+    if entry_stem in ("douyin-recorder", "douyin-recorder-gui", "douyin-recorder-web"):
+        return os.path.dirname(os.path.realpath(__file__))
+    return os.path.split(os.path.realpath(sys.argv[0]))[0]
+
+
+# --stop 必须在导入录制器重型模块与模块级副作用（banner、配置读取、备份线程、日志归档）之前处理，
+# 否则停止一个运行中的实例会顺带启动备份/归档并打印启动横幅（上游 e002 3cdd0a2 同口径）。
+# shutdown_control 放在项目根且只依赖标准库/i18n，不触发 src 包导入期的 Node 检查。
+if "--stop" in sys.argv[1:]:
+    import shutdown_control
+
+    sys.exit(shutdown_control.shutdown_cli(sys.argv[1:], _resolve_app_root()))
+
 import asyncio
 import atexit
 import builtins
@@ -94,6 +118,7 @@ from urllib.parse import urlsplit
 import httpx
 from loguru import logger
 
+from shutdown_control import ShutdownControlServer, shutdown_cli
 from src import get_danmaku_collector, spider, stream, utils
 from src.cdn_host_pin import pin_available_cdn_host
 from src.config_io import (
@@ -120,6 +145,7 @@ from src.danmaku_burn import (
     render_ass_for_burn,
     start_reburn_scan,
 )
+from src.fast_retry import FastRetryWindow
 from src.ffmpeg_install import (
     check_ffmpeg,
     ffmpeg_path,
@@ -249,6 +275,22 @@ disk_free_gb: float = float("inf")
 # 「开始/停止录制」按钮经 POST /api/recording/toggle 手动切换（见 src/web_api.py）。
 recording_enabled: bool = True
 
+# 优雅退出协调（来源上游 e002 3cdd0a2 / d967a7f / 0ddb6ff）：信号与本地控制协议只置位事件，
+# 由主循环或 safe_exit 收敛；_shutdown_reason 保留首个原因，生命周期事件各只发一次。
+_shutdown_requested: threading.Event = threading.Event()
+_shutdown_lock: threading.Lock = threading.Lock()
+_shutdown_reason: str | None = None
+_runtime_stopping_emitted: bool = False
+_runtime_stopped_emitted: bool = False
+_shutdown_control_server: Any = None
+# 房间工作线程登记：外部请求优雅退出时等待这些线程自行停止 ffmpeg/下载，不直接杀进程。
+_room_worker_threads: set[threading.Thread] = set()
+_room_worker_threads_lock: threading.Lock = threading.Lock()
+# 每房间快速重试窗口：本地架构在录制结束后会退出房间线程并由主循环重新拉起，
+# 状态必须按 URL 放在模块级复用，否则窗口在交接时丢失、只剩一次 30 秒快检。
+_fast_retry_windows: dict[str, FastRetryWindow] = {}
+_fast_retry_windows_lock: threading.Lock = threading.Lock()
+
 # 错误控制和动态调优
 error_count: int = 0  # 累计错误计数（自进程启动起单调递增，不做周期清零；窗口口径见 error_window）
 max_request: int = 3  # 同一时间访问网络的线程数（由 main() 读取配置后覆盖）
@@ -278,6 +320,11 @@ process_start_time: "datetime.datetime" = datetime.datetime.now()
 
 # 录制配置（由 main() 读取 config.ini 后覆盖，此处给默认值供 display_info 等函数引用）
 delay_default: int = 120  # 循环监测间隔时间（秒）
+# 录制结束后有界快速重试（来源上游 e002 6d75779/81a2ac2，默认关闭以保留原有一次性 30 秒快检）
+fast_retry_enabled: bool = False
+fast_retry_interval_seconds: int = 30
+fast_retry_window_seconds: int = 300
+fast_retry_cooldown_seconds: int = 900
 video_record_quality: str = "原画"  # 录制视频画质
 video_save_type: str = "ts"  # 录制视频格式
 split_video_by_time: bool = False  # 是否开启分段录制
@@ -306,21 +353,7 @@ danmaku_reburn: bool = True  # 启动时自动补烧遗漏的弹幕(是/否)
 # ==================== 路径和配置 ====================
 
 
-# 应用根目录：源码运行时是主脚本目录；冻结运行（onedir + _internal）时是 exe 同级目录——
-# config/ ffmpeg/ node/ 等运行时资源在 exe 同级，而 src/ 及依赖在 exe_dir/_internal/。
-def _app_root() -> str:
-    # 供定位 config/ffmpeg/node，不能用 _internal/ 内的模块路径
-    if getattr(sys, "frozen", False):
-        return os.path.dirname(os.path.realpath(sys.executable))
-    # M-32：pip console_script 入口的 argv[0] 在 venv Scripts/bin 下，用它推导会把运行时资源
-    # 落进虚拟环境；仅入口名命中三个 console_script 时改用本模块所在项目根（测试经 argv 隔离不受影响）。
-    entry_stem = os.path.splitext(os.path.basename(sys.argv[0]))[0].lower()
-    if entry_stem in ("douyin-recorder", "douyin-recorder-gui", "douyin-recorder-web"):
-        return os.path.dirname(os.path.realpath(__file__))
-    return os.path.split(os.path.realpath(sys.argv[0]))[0]
-
-
-script_path: str = _app_root()  # 脚本所在目录（冻结后为 exe 同级目录）
+script_path: str = _resolve_app_root()  # 脚本所在目录（冻结后为 exe 同级目录）
 config_file: str = f"{script_path}/config/config.ini"  # 主配置文件路径
 url_config_file: str = f"{script_path}/config/URL_config.ini"  # URL 配置文件路径
 backup_dir: str = f"{script_path}/backup_config"  # 配置备份目录
@@ -639,17 +672,123 @@ def _shutdown_own_postprocess_pool() -> None:
         logger.warning(i18n.tr("后处理线程池收尾失败: {type_name}: {e}", type_name=type(e).__name__, e=e))
 
 
-# 信号处理器：置退出标志 → 排空后处理池 → 清理 ffmpeg 与 HTTP 连接池 → 退出进程
-def safe_exit(_signum: int, _frame: types.FrameType | None) -> None:
+# 信号编号 → runtime_stopping/stopped 的 reason 字段；SIGBREAK（Windows 控制台）单列，
+# 不冒充 SIGTERM，便于外部消费者区分触发来源。
+def _signal_shutdown_reason(signum: int) -> str:
+    if signum == signal.SIGINT:
+        return "signal_sigint"
+    if signum == signal.SIGTERM:
+        return "signal_sigterm"
+    return "signal_sigbreak"
+
+
+# 请求优雅退出：只置位事件与退出原因，首个原因生效（重复请求/信号不覆盖）。
+def request_graceful_shutdown(reason: str) -> None:
+    global exit_recording, _shutdown_reason
+    with _shutdown_lock:
+        if _shutdown_requested.is_set():
+            return
+        _shutdown_reason = reason
+        exit_recording = True
+        _shutdown_requested.set()
+
+
+# 生命周期事件各只发一次：重复信号/重复收尾路径不会写出两条 runtime_stopping/stopped。
+def _emit_runtime_stopping(reason: str) -> None:
+    global _runtime_stopping_emitted
+    with _shutdown_lock:
+        if _runtime_stopping_emitted:
+            return
+        _runtime_stopping_emitted = True
+    emit_runtime_event("runtime_stopping", version=version, runtime_pid=os.getpid(), reason=reason)
+
+
+def _emit_runtime_stopped(reason: str, status: str = "completed") -> None:
+    global _runtime_stopped_emitted
+    with _shutdown_lock:
+        if _runtime_stopped_emitted:
+            return
+        _runtime_stopped_emitted = True
+    emit_runtime_event(
+        "runtime_stopped",
+        version=version,
+        runtime_pid=os.getpid(),
+        reason=reason,
+        status=status,
+    )
+
+
+# 撤销本地退出控制描述文件；关闭失败不影响进程退出（描述文件归属校验见 shutdown_control.close）。
+def _close_shutdown_control() -> None:
+    global _shutdown_control_server
+    server = _shutdown_control_server
+    _shutdown_control_server = None
+    if server is not None:
+        try:
+            server.close()
+        except Exception:
+            pass
+
+
+# 等待房间工作线程自行结束：循环轮询 1 秒并每 15 秒报告一次进度（与上游 d967a7f 同口径）。
+# 不做强杀：录制线程会按 exit_recording 走各自的 ffmpeg 'q' 优雅退出与产物收尾路径。
+def _wait_for_room_workers() -> None:
+    last_progress_report = time.monotonic()
+    while True:
+        with _room_worker_threads_lock:
+            active_workers = [
+                worker
+                for worker in _room_worker_threads
+                if worker is not threading.current_thread() and worker.is_alive()
+            ]
+        if not active_workers:
+            return
+        for worker in active_workers:
+            worker.join(timeout=1.0)
+        now = time.monotonic()
+        if now - last_progress_report >= 15:
+            logger.info(
+                i18n.tr(
+                    "优雅退出仍在等待 {count} 个录制/转换工作线程结束",
+                    count=len(active_workers),
+                )
+            )
+            last_progress_report = now
+
+
+# 取/建某房间的快速重试窗口；同一 URL 跨线程交接复用，窗口不会因房间线程重建而丢失。
+def _get_fast_retry_window(record_url: str) -> FastRetryWindow:
+    with _fast_retry_windows_lock:
+        window = _fast_retry_windows.get(record_url)
+        if window is None:
+            window = FastRetryWindow()
+            _fast_retry_windows[record_url] = window
+        return window
+
+
+# 房间被禁用/停止/退出时丢弃窗口：重新启用后应重新计时，而不是继承旧的冷却期。
+def _drop_fast_retry_window(record_url: str) -> None:
+    with _fast_retry_windows_lock:
+        _fast_retry_windows.pop(record_url, None)
+
+
+# 信号处理器：置退出标志 → 发出 runtime_stopping → 排空后处理池 → 清理 ffmpeg 与 HTTP 连接池
+# → 撤销退出控制描述文件 → 发出 runtime_stopped → 退出进程。
+# 保持既有 Ctrl+C 立即响应语义：不等待房间线程，由 cleanup_all_ffmpeg_processes 终止残留子进程。
+def safe_exit(signum: int, _frame: types.FrameType | None) -> None:
     global exit_recording
-    exit_recording = True
+    reason = _shutdown_reason or _signal_shutdown_reason(signum)
+    request_graceful_shutdown(reason)
     color_obj.print_colored("\n正在安全退出...", color_obj.YELLOW)
+    _emit_runtime_stopping(reason)
     # 先排空后处理线程池，再做 ffmpeg / HTTP 连接池清理（理由见 _shutdown_postprocess_executor 上方注释）
     _shutdown_postprocess_executor()
     cleanup_all_ffmpeg_processes()
     from src.async_http import close_all_clients_sync
 
     close_all_clients_sync()
+    _close_shutdown_control()
+    _emit_runtime_stopped(reason)
     sys.exit(0)
 
 
@@ -4198,6 +4337,23 @@ def start_record(
     # 已经产生，先用「序号N」占位，解析出主播名后再升级（原因见 src/logger.py::ROOM_FIELD）。
     set_room_context(f"序号{count_variable}")
     monitoring_started_emitted = False
+    # 快速重试窗口按 URL 在模块级复用（本地房间线程在录制结束后会退出并交还主循环重建，
+    # 若放在线程局部会在交接时丢失整个 300 秒窗口，只剩一次 30 秒快检）。
+    fast_retry = _get_fast_retry_window(url_data[1])
+
+    def _note_recording_ended() -> None:
+        # 仅在录制自然结束或后端异常退出时调用；禁用/退出/磁盘限流分支不得调用。
+        if fast_retry.recording_ended():
+            logger.info(
+                i18n.tr(
+                    "房间 {url} 开始快速重试检测：间隔 {interval} 秒，窗口 {window} 秒，冷却 {cooldown} 秒",
+                    url=utils.mask_credentials(url_data[1]),
+                    interval=fast_retry.interval_seconds,
+                    window=fast_retry.window_seconds,
+                    cooldown=fast_retry.cooldown_seconds,
+                )
+            )
+
     while True:
         # 两者都置于外层 try 之前：最外层 except/finally 都要引用，放 try 内会在首语句抛错时
         # 未绑定。record_host 是熔断 key；空串在 record_error 中视为 falsy，只计全局预算。
@@ -4241,6 +4397,13 @@ def start_record(
                 # 上游 3496961：本轮是否命中「暂无直播间」形态（见 _resolved 解包处置位），
                 # 轮末等待时长用它分支；先归零防沿用上一轮的旧值
                 no_live_room = False
+                # 每轮监测开始时同步热加载后的快速重试配置；关闭会取消活动窗口与冷却。
+                fast_retry.configure(
+                    fast_retry_enabled,
+                    fast_retry_interval_seconds,
+                    fast_retry_window_seconds,
+                    fast_retry_cooldown_seconds,
+                )
                 if exit_recording:
                     # 自定义流地址可写成 `https://u:p@host/x.m3u8`，入日志前必须脱敏
                     # （PlayURL.log / streamget.log 轮转保留多份）。静态锁：
@@ -4251,6 +4414,7 @@ def start_record(
                             record_url=utils.mask_credentials(record_url),
                         )
                     )
+                    _drop_fast_retry_window(record_url)
                     return
                 # 停止录制：线程退出，运行列表由 _room_thread_target 的 finally 兜底
                 if not recording_enabled:
@@ -4260,6 +4424,7 @@ def start_record(
                             record_url=utils.mask_credentials(record_url),
                         )
                     )
+                    _drop_fast_retry_window(record_url)
                     return
                 # URL 被注释/移除立即退出，不等解析结果：解析持续失败时后者永远走不到，
                 # 线程会一直占着监控位，配置变更迟迟不生效。
@@ -4271,6 +4436,7 @@ def start_record(
                         )
                     )
                     clear_record_info(record_name, record_url)
+                    _drop_fast_retry_window(record_url)
                     return
                 # 工作线程开始监测该房间时只发一次（同一次 start_record 调用内的多轮探测不重复）。
                 if not monitoring_started_emitted:
@@ -4830,6 +4996,7 @@ def start_record(
 
                                         if download_success:
                                             record_finished = True
+                                            _note_recording_ended()
                                             print(
                                                 i18n.tr(
                                                     "\n{anchor_name} {strftime} 直播录制完成\n",
@@ -4845,6 +5012,7 @@ def start_record(
                                             # 真失败（非 200 / 网络异常已在函数内消化成 False）必须在此
                                             # 上报，否则坏线路绕开熔断统计；被注释/退出/停止不算样本。
                                             record_error(record_host)
+                                            _note_recording_ended()
 
                                         # 统一走 clear_record_info：它还会在 URL 被注释时移出 running_list、
                                         # 递减 monitoring。该函数自带非重入锁，此处不得再包一层 with。
@@ -4985,9 +5153,19 @@ def start_record(
                 # 由 mark_recording_ended 加回。已开播但尚未开始录制（等槽位 / Popen 失败 /
                 # 无可用流地址）的房间走不到这里，必须由本线程继续探测。
                 _recorded_this_round = record_finished
+                if record_finished:
+                    # ffmpeg 自然结束/后端异常退出与直下成功统一在此开启快速重试窗口；
+                    # 直下失败分支已在上面显式调用，_stop_signal 与禁用路径不会走到这里。
+                    _note_recording_ended()
 
                 # 录制结束后 30 秒内快速复检一次，减少卡顿/短暂重开造成的漏录，之后回归配置间隔
-                if record_finished:
+                if fast_retry.enabled:
+                    # 启用有界快速重试时替代旧的一次性 30 秒快检；全局错误窗口达阈值时
+                    # 保留上方 +60 秒退避、不加速探测（与上游 error_count 判据同义）。
+                    if sum(error_window) < 5:
+                        x = fast_retry.next_delay(x)
+                    record_finished = False
+                elif record_finished:
                     if sum(error_window) < 5:
                         x = 30
                     record_finished = False
@@ -5022,6 +5200,9 @@ def start_record(
                     if loop_time:
                         print(i18n.tr("\r{anchor_name}循环等待{x}秒 ", anchor_name=anchor_name, x=x), end="")
                     time.sleep(1)
+                if _stop_signal:
+                    # 停止录制/退出/禁用/注释导致的中断：丢弃快速重试窗口，重新启用时重新计时。
+                    _drop_fast_retry_window(record_url)
                 if loop_time:
                     print("\r检测直播间中...", end="")
                 # 交接：本轮真正开始过录制且已结束，线程不再回到探测（录制期间已停止监控），
@@ -5298,6 +5479,15 @@ def _reconcile_monitor_url_set(seen_urls: set[str], comments: set[str], skipped_
 # 检查磁盘余量 → 解析清理 URL_config.ini → 为新增房间拉起 start_record 线程」。
 # non_interactive=True 时 URL 配置为空不阻塞 input（Web 模式）。
 def main(non_interactive: bool = False) -> None:
+    # 每次进入主入口复位优雅退出状态（Web 引擎可能在同一进程多次调用 main；正常 CLI 只调用一次）。
+    global _shutdown_reason, _runtime_stopping_emitted, _runtime_stopped_emitted, _shutdown_control_server
+    global fast_retry_enabled, fast_retry_interval_seconds, fast_retry_window_seconds, fast_retry_cooldown_seconds
+    with _shutdown_lock:
+        _shutdown_requested.clear()
+        _shutdown_reason = None
+    _runtime_stopping_emitted = False
+    _runtime_stopped_emitted = False
+    _shutdown_control_server = None
     global \
         a, \
         acfun_cookie, \
@@ -5517,6 +5707,23 @@ def main(non_interactive: bool = False) -> None:
     _count_source = 0
     _room_seq_in_use: dict[int, threading.Thread] = {}
 
+    # 本地优雅退出控制仅 CLI/GUI 子进程启用：Web 模式 main() 跑在 uvicorn 守护线程里，
+    # 进程退出由 uvicorn/托盘接管，不应发布指向引擎线程的进程级描述文件。
+    if not non_interactive:
+        _control = ShutdownControlServer(script_path, request_graceful_shutdown)
+        try:
+            _control.start()
+        except (OSError, RuntimeError) as e:
+            logger.error(
+                i18n.tr(
+                    "本地优雅退出控制不可用: {type_name}: {e}",
+                    type_name=type(e).__name__,
+                    e=e,
+                )
+            )
+        else:
+            _shutdown_control_server = _control
+
     # 初始化已足以进入录制主循环：发出 runtime_started（version 与 runtime_pid 供外部关联进程）。
     emit_runtime_event(
         "runtime_started",
@@ -5524,7 +5731,7 @@ def main(non_interactive: bool = False) -> None:
         runtime_pid=os.getpid(),
     )
 
-    while True:
+    while not _shutdown_requested.is_set():
         try:
             if not os.path.isfile(config_file):
                 # 新建配置文件也必须走 atomic_write_text：open(..., "w") 直接建文件会按 umask 落 0644，
@@ -5613,6 +5820,12 @@ def main(non_interactive: bool = False) -> None:
         # 轮询类时间配置必须有下界：填 0/负数会让主循环与房间线程退化成无间隔轮询
         # （CPU 打满、平台接口被全速撞），日志上只是重复的「获取失败」。
         delay_default = max(30, _safe_int(read_config_value(config, "录制设置", "循环时间(秒)", 120), 120))
+        # 录制结束后有界快速重试（来源上游 e002 81a2ac2）：范围夹取与非法值回落由
+        # FastRetryWindow.configure 统一处理，这里只负责读取与类型归一。
+        fast_retry_enabled = read_config_bool(config, "录制设置", "录制结束后快速检测(是/否)", False)
+        fast_retry_interval_seconds = _safe_int(read_config_value(config, "录制设置", "快速检测间隔(秒)", 30), 30)
+        fast_retry_window_seconds = _safe_int(read_config_value(config, "录制设置", "快速检测窗口(秒)", 300), 300)
+        fast_retry_cooldown_seconds = _safe_int(read_config_value(config, "录制设置", "快速检测冷却(秒)", 900), 900)
         # 排队读取网址的间隔语义上是 0 = 不等待，故只夹下界到 0，不允许负值
         local_delay_default = max(0, _safe_int(read_config_value(config, "录制设置", "排队读取网址时间(秒)", 0), 0))
         loop_time = read_config_bool(config, "录制设置", "是否显示循环秒数", False)
@@ -6133,6 +6346,7 @@ def main(non_interactive: bool = False) -> None:
                         and not exit_recording
                         and not disk_limited
                         and recording_enabled
+                        and not _shutdown_requested.is_set()
                     ):
                         # 序号取「与该 URL 绑定且单调」的源（理由见本 try 头部 _count_source 注释）
                         _count_source += 1
@@ -6191,6 +6405,8 @@ def main(non_interactive: bool = False) -> None:
                                         get_hub().room_stopped(_room_state["name"], "房间已停止录制")
                                     except Exception:
                                         pass
+                                with _room_worker_threads_lock:
+                                    _room_worker_threads.discard(threading.current_thread())
                                 with record_state_lock:
                                     # 只在登记的确实是本线程时才 pop：键若按房间数量推导会被
                                     # 新房间复用，旧线程退出时会误删别人的条目。归属校验是第二道防线。
@@ -6210,11 +6426,15 @@ def main(non_interactive: bool = False) -> None:
                             args=(thread_key, args, room_state),
                         )
                         create_var[thread_key].daemon = True
+                        with _room_worker_threads_lock:
+                            _room_worker_threads.add(create_var[thread_key])
                         # start() 会抛 RuntimeError（线程数打满）：登记发生在前，抛错必须
                         # 就地回滚，否则该 URL 永远留在 running_list、房间再也不会被拉起。
                         try:
                             create_var[thread_key].start()
                         except RuntimeError as e:
+                            with _room_worker_threads_lock:
+                                _room_worker_threads.discard(create_var[thread_key])
                             create_var.pop(thread_key, None)
                             remove_room_from_running(url_tuple[1])
                             # 2026-10-30（M-01）：登记发生在 start() 之前，启动失败必须一并回滚序号。
@@ -6253,6 +6473,18 @@ def main(non_interactive: bool = False) -> None:
             first_run = False
 
         time.sleep(3)
+
+    # 外部控制请求触发的优雅退出：先发 runtime_stopping，再等待房间线程自行停止 ffmpeg/下载，
+    # 随后排空后处理线程池、清理残留进程与连接池并撤销控制描述文件，最后发 runtime_stopped。
+    # 信号路径由 safe_exit 直接收尾（保持既有 Ctrl+C 立即响应语义，不在此等待房间线程）。
+    _final_reason = _shutdown_reason or "external_request"
+    _emit_runtime_stopping(_final_reason)
+    _wait_for_room_workers()
+    _shutdown_postprocess_executor()
+    cleanup_all_ffmpeg_processes()
+    close_all_clients_sync()
+    _close_shutdown_control()
+    _emit_runtime_stopped(_final_reason)
 
 
 if __name__ == "__main__":

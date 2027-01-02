@@ -3098,3 +3098,42 @@ msgstr "[弹幕采集]弹幕 jsonl 初始化失败(烧录将跳过,采集继续)
 
 msgid "[弹幕采集]jsonl 写入失败(烧录内容将缺失): {type_name}: {e}（本窗口累计失败 {count} 条）"
 msgstr "[弹幕采集]jsonl 写入失败(烧录内容将缺失): {type_name}: {e}（本窗口累计失败 {count} 条）"
+
+msgid "--pid 必须为正整数"
+msgstr "--pid 必须为正整数"
+
+msgid "优雅退出仍在等待 {count} 个录制/转换工作线程结束"
+msgstr "优雅退出仍在等待 {count} 个录制/转换工作线程结束"
+
+msgid "已接受 PID {pid} 的录制器优雅退出请求"
+msgstr "已接受 PID {pid} 的录制器优雅退出请求"
+
+msgid "录制器优雅退出请求失败: {error}"
+msgstr "录制器优雅退出请求失败: {error}"
+
+msgid "录制器拒绝了退出请求"
+msgstr "录制器拒绝了退出请求"
+
+msgid "房间 {url} 开始快速重试检测：间隔 {interval} 秒，窗口 {window} 秒，冷却 {cooldown} 秒"
+msgstr "房间 {url} 开始快速重试检测：间隔 {interval} 秒，窗口 {window} 秒，冷却 {cooldown} 秒"
+
+msgid "无效的退出控制描述文件"
+msgstr "无效的退出控制描述文件"
+
+msgid "本地优雅退出控制不可用: {type_name}: {e}"
+msgstr "本地优雅退出控制不可用: {type_name}: {e}"
+
+msgid "要停止的录制器进程 PID"
+msgstr "要停止的录制器进程 PID"
+
+msgid "请求优雅退出本安装目录下指定 PID 的录制器实例"
+msgstr "请求优雅退出本安装目录下指定 PID 的录制器实例"
+
+msgid "请求录制器优雅退出"
+msgstr "请求录制器优雅退出"
+
+msgid "退出控制消息必须是 JSON 对象"
+msgstr "退出控制消息必须是 JSON 对象"
+
+msgid "退出控制消息无效或过长"
+msgstr "退出控制消息无效或过长"

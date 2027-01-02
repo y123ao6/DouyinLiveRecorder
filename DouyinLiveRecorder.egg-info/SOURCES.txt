@@ -5,6 +5,7 @@ i18n.py
 main.py
 msg_push.py
 pyproject.toml
+shutdown_control.py
 web.py
 DouyinLiveRecorder.egg-info/PKG-INFO
 DouyinLiveRecorder.egg-info/SOURCES.txt
@@ -25,6 +26,7 @@ src/cookie_cache.py
 src/danmaku_burn.py
 src/danmaku_monitor.py
 src/danmaku_subtitle.py
+src/fast_retry.py
 src/ffmpeg_install.py
 src/ffmpeg_linux_download.py
 src/ffmpeg_master_download.py
@@ -139,6 +141,7 @@ tests/test_douyu_live_collector.py
 tests/test_douyu_stream_url.py
 tests/test_douyu_url_resolution.py
 tests/test_exception_log_masking.py
+tests/test_fast_retry.py
 tests/test_ffmpeg_install.py
 tests/test_ffmpeg_linux_download.py
 tests/test_ffmpeg_master_download.py
@@ -212,6 +215,7 @@ tests/test_runtime_version_compat.py
 tests/test_scheduler.py
 tests/test_scripts_error_paths.py
 tests/test_shopee_landing_guard.py
+tests/test_shutdown_control.py
 tests/test_skill_agents_consistency.py
 tests/test_smoke_test.py
 tests/test_spider.py

@@ -39,6 +39,7 @@ SCAN_FILES = [
     ROOT / "web.py",
     ROOT / "msg_push.py",
     ROOT / "i18n.py",
+    ROOT / "shutdown_control.py",
 ] + sorted((ROOT / "src").rglob("*.py"))
 
 # 只有这些 logger 方法名的首参被视为「可翻译串」。tests/test_i18n_migration.py 里另有一份

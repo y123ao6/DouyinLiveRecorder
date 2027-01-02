@@ -944,5 +944,18 @@
   "弹幕录制已开启（多平台采集走 collector 体系）": "Danmaku recording is on (multi-platform capture via the collector system)",
   "弹幕 jsonl 无可渲染记录，本次只保留文件不烧录字幕": "No renderable records in the danmaku jsonl; keeping the file without burning subtitles",
   "[弹幕采集]弹幕 jsonl 初始化失败(烧录将跳过,采集继续): {e}": "[danmaku] jsonl init failed (burn-in will be skipped, capture continues): {e}",
-  "[弹幕采集]jsonl 写入失败(烧录内容将缺失): {type_name}: {e}（本窗口累计失败 {count} 条）": "[danmaku] jsonl write failed (burned content will be missing): {type_name}: {e} ({count} failures in this window)"
+  "[弹幕采集]jsonl 写入失败(烧录内容将缺失): {type_name}: {e}（本窗口累计失败 {count} 条）": "[danmaku] jsonl write failed (burned content will be missing): {type_name}: {e} ({count} failures in this window)",
+  "--pid 必须为正整数": "--pid must be a positive integer",
+  "优雅退出仍在等待 {count} 个录制/转换工作线程结束": "Graceful shutdown is still waiting for {count} recording/conversion worker(s)",
+  "已接受 PID {pid} 的录制器优雅退出请求": "DLR graceful shutdown request accepted for PID {pid}",
+  "录制器优雅退出请求失败: {error}": "DLR graceful shutdown request failed: {error}",
+  "录制器拒绝了退出请求": "The recorder rejected the shutdown request",
+  "房间 {url} 开始快速重试检测：间隔 {interval} 秒，窗口 {window} 秒，冷却 {cooldown} 秒": "Fast retry started for room {url}: interval {interval}s, window {window}s, cooldown {cooldown}s",
+  "无效的退出控制描述文件": "Invalid shutdown control descriptor",
+  "本地优雅退出控制不可用: {type_name}: {e}": "Local graceful shutdown control unavailable: {type_name}: {e}",
+  "要停止的录制器进程 PID": "PID of the recorder process to stop",
+  "请求优雅退出本安装目录下指定 PID 的录制器实例": "Request graceful shutdown of the recorder instance with the specified PID in this installation",
+  "请求录制器优雅退出": "Request graceful shutdown of the recorder",
+  "退出控制消息必须是 JSON 对象": "Shutdown control message must be a JSON object",
+  "退出控制消息无效或过长": "Invalid or oversized shutdown control message"
 }

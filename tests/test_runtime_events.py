@@ -6,6 +6,7 @@
 
 import datetime
 import json
+import signal
 import threading
 import time as real_time
 import types
@@ -267,7 +268,7 @@ class TestEmitRuntimeEvent:
         assert len(lines) == 1
         payload = json.loads(lines[0])
         assert payload["event"] == "room_live"
-        assert payload["runtime_events_version"] == "2.0"
+        assert payload["runtime_events_version"] == "2.1"
         assert payload["url"] == "https://live.douyin.com/1"
         assert payload["anchor"] == "主播"
         assert "主播" in lines[0], "ensure_ascii=False 被改回转义形态"
@@ -279,7 +280,7 @@ class TestEmitRuntimeEvent:
         runtime_events.emit_runtime_event("room_live", runtime_events_version="0", timestamp="t", custom=1)
         payload = _read_events(event_root)[0]
         assert payload["event"] == "room_live"
-        assert payload["runtime_events_version"] == "2.0"
+        assert payload["runtime_events_version"] == "2.1"
         assert payload["timestamp"] != "t"
         assert payload["custom"] == 1
 
@@ -303,7 +304,7 @@ class TestEmitRuntimeEvent:
         payloads = _read_events(event_root)
         assert len(payloads) == 150
         assert {(p["worker"], p["seq"]) for p in payloads} == {(i, s) for i in range(6) for s in range(25)}
-        assert all(p["event"] == "probe" and p["runtime_events_version"] == "2.0" for p in payloads)
+        assert all(p["event"] == "probe" and p["runtime_events_version"] == "2.1" for p in payloads)
 
     def test_emit_failures_are_silently_ignored(self, event_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         (event_root / "logs").write_text("occupied", encoding="utf-8")
@@ -342,7 +343,7 @@ class TestMonitoringStoppedHook:
         assert len(events) == 1
         assert events[0]["event"] == "room_monitoring_stopped"
         assert events[0]["url"] == url
-        assert events[0]["runtime_events_version"] == "2.0"
+        assert events[0]["runtime_events_version"] == "2.1"
         assert main.running_list == []
 
 
@@ -361,7 +362,7 @@ class TestDirectDownloadEvents:
         assert started["backend"] == "direct_flv" and started["format"] == "FLV"
         assert started["url"] == live_url and started["output_path"] == str(out)
         assert stopped["reason"] == "completed"
-        assert stopped["runtime_events_version"] == "2.0"
+        assert stopped["runtime_events_version"] == "2.1"
 
     def test_disabled_reason_and_url_masking(
         self, event_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -496,3 +497,63 @@ class TestStartRecordEvents:
         assert isinstance(waiting["retry_after"], int) and waiting["retry_after"] > 0
         next_check = datetime.datetime.fromisoformat(waiting["next_check"])
         assert next_check.tzinfo is not None
+
+
+class TestShutdownLifecycleEvents:
+    def _reset_shutdown_state(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(main, "exit_recording", False, raising=False)
+        monkeypatch.setattr(main, "_shutdown_requested", threading.Event(), raising=False)
+        monkeypatch.setattr(main, "_shutdown_lock", threading.Lock(), raising=False)
+        monkeypatch.setattr(main, "_shutdown_reason", None, raising=False)
+        monkeypatch.setattr(main, "_runtime_stopping_emitted", False, raising=False)
+        monkeypatch.setattr(main, "_runtime_stopped_emitted", False, raising=False)
+        monkeypatch.setattr(main, "_shutdown_control_server", None, raising=False)
+
+    def test_signal_reason_mapping(self) -> None:
+        assert main._signal_shutdown_reason(signal.SIGINT) == "signal_sigint"
+        assert main._signal_shutdown_reason(signal.SIGTERM) == "signal_sigterm"
+        if hasattr(signal, "SIGBREAK"):
+            assert main._signal_shutdown_reason(signal.SIGBREAK) == "signal_sigbreak"
+
+    def test_request_graceful_shutdown_keeps_first_reason(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._reset_shutdown_state(monkeypatch)
+        main.request_graceful_shutdown("external_request")
+        main.request_graceful_shutdown("signal_sigint")
+        assert main._shutdown_requested.is_set()
+        assert main.exit_recording is True
+        assert main._shutdown_reason == "external_request"
+
+    def test_lifecycle_events_versioned_and_deduplicated(
+        self, event_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._reset_shutdown_state(monkeypatch)
+        main._emit_runtime_stopping("external_request")
+        main._emit_runtime_stopping("signal_sigint")
+        main._emit_runtime_stopped("external_request")
+        main._emit_runtime_stopped("signal_sigint")
+        events = _read_events(event_root)
+        assert [event["event"] for event in events] == ["runtime_stopping", "runtime_stopped"]
+        stopping, stopped = events
+        assert stopping["runtime_events_version"] == "2.1"
+        assert stopping["reason"] == "external_request"
+        assert stopping["runtime_pid"] == main.os.getpid()
+        assert stopped["runtime_events_version"] == "2.1"
+        assert stopped["reason"] == "external_request"
+        assert stopped["status"] == "completed"
+
+    def test_safe_exit_emits_stopping_then_stopped(self, event_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._reset_shutdown_state(monkeypatch)
+        monkeypatch.setattr(main, "color_obj", MagicMock(), raising=False)
+        monkeypatch.setattr(main, "_shutdown_postprocess_executor", lambda: None, raising=False)
+        monkeypatch.setattr(main, "cleanup_all_ffmpeg_processes", lambda: None, raising=False)
+        import src.async_http as async_http
+
+        monkeypatch.setattr(async_http, "close_all_clients_sync", lambda: None)
+        with pytest.raises(SystemExit) as excinfo:
+            main.safe_exit(signal.SIGINT, None)
+        assert excinfo.value.code == 0
+        events = _read_events(event_root)
+        assert [event["event"] for event in events] == ["runtime_stopping", "runtime_stopped"]
+        assert events[0]["reason"] == "signal_sigint"
+        assert events[1]["reason"] == "signal_sigint"
+        assert events[1]["status"] == "completed"

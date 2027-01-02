@@ -2,11 +2,13 @@
 # 运行时事件桥接（被动只读 JSONL 输出）。
 #
 # 来源：asterazur/DouyinLiveRecorder@DLR_4.0.7_e001 的 244ccd6（事件桥接）、c3ec67f（进程 ID）、
-# cd7dceb（producer 版本）与 793f230（接口收口）。外部 GUI / Web / 监控程序读取
-# logs/runtime_events.jsonl 即可获得录制器语义状态，无需解析面向人的控制台输出。
+# cd7dceb（producer 版本）与 793f230（接口收口）；e002 的 0ddb6ff 将接口推进到 2.1，
+# 为优雅退出补充 runtime_stopping / runtime_stopped 生命周期事件与退出原因。
+# 外部 GUI / Web / 监控程序读取 logs/runtime_events.jsonl 即可获得录制器语义状态，
+# 无需解析面向人的控制台输出。
 #
 # 约定：
-# - 只观察现有录制流程，不改变录制行为，也不提供控制通道；
+# - 只观察现有录制流程，不改变录制行为；优雅退出控制通道由 src.shutdown_control 提供；
 # - 写入尽力而为，目录创建/序列化/写文件任一失败都静默忽略，绝不向录制主链路抛异常；
 # - 事件输出接口版本独立于录制器发行版本；url 字段由调用方按仓库安全红线经
 #   utils.mask_credentials 脱敏后传入（配置地址可能含 user:pass@ 或签名 query）。
@@ -21,8 +23,10 @@ from typing import Any
 # console_script 入口按项目根定位），与 config/ logs/ downloads/ 保持同一口径。
 from src.logger import script_path
 
-# 2.0 在每条事件中带 producer 版本，并为 runtime_started / ffmpeg 录制事件补充进程 ID。
-RUNTIME_EVENTS_VERSION = "2.0"
+# 2.0 在每条事件中带 producer 版本，并为 runtime_started / ffmpeg 录制事件补充进程 ID；
+# 2.1 新增 runtime_stopping / runtime_stopped 与退出原因（signal_sigint / signal_sigterm /
+# external_request 等）。消费者应忽略未知字段与未知事件名，需要特定字段时校验版本。
+RUNTIME_EVENTS_VERSION = "2.1"
 
 # 多房间线程并发追加同一 JSONL 文件：只保护单行写入，避免两条事件交叉成半行。
 _event_lock = threading.Lock()
