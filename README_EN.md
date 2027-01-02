@@ -182,13 +182,13 @@ DouyinLiveRecorder/
 ├── config/                     # config.ini (main) + URL_config.ini (room list)
 ├── assets/app.ico              # application icon (GUI tray / Web favicon / packaged artifacts)
 ├── src/
-│   ├── entry & scheduling: __init__ · spider · stream · stream_select · scheduler · room
+│   ├── entry & scheduling: __init__ · spider · stream · stream_select · scheduler · room · fast_retry · runtime_events
 │   ├── infrastructure: utils · logger · proxy · ttwid · http_config · async_http · sync_http
 │   ├── config & installers: config_io · config_bool · config_read · node_install · ffmpeg_*
 │   ├── recording post-processing: ffmpeg_proc · video_postprocess · notify · recorder_status
 │   ├── Web: web_api · web_models · web_config · web_tray
 │   ├── GUI: gui_qt/ (app · main_window · theme · widgets · tray · settings_dialog · pages) + ui_*
-│   ├── danmaku: base · collector · danmaku_monitor · srt_writer · ws_client · platforms/ · proto/
+│   ├── danmaku: base · collector · danmaku_monitor · srt_writer · ws_client · danmaku_burn · danmaku_subtitle · platforms/ · proto/
 │   └── javascript/             # 5 signing scripts
 ├── web/                        # index.html · app.js · motion.js · style.css
 ├── i18n/                       # zh_CN po/mo (913 keys + header = 914 entries) · en_US.json · en_GB.json · zh_TW.yaml
@@ -197,9 +197,10 @@ DouyinLiveRecorder/
 ├── tests/                      # pytest cases + frontend/*.mjs
 ├── docs/                       # agent-reference · changelog · gui-redesign · rust-acceleration · worklog
 ├── main.py / gui.py / web.py   # CLI / GUI / Web entry points
-├── i18n.py · msg_push.py · build_exe.py
+├── i18n.py · msg_push.py · shutdown_control.py · build_exe.py
 ├── requirements.txt · pyproject.toml · uv.lock
 ├── rust/                       # PyO3 extension src._dlr_core (Cargo.toml + rust-toolchain.toml + src/)
+├── docker/                     # image build helper (99-danmaku-font.conf CJK font alias)
 ├── Dockerfile · docker-compose.yaml · .dockerignore · .gitignore · .gitattributes
 ├── index.html · StopRecording.vbs
 └── README.md · README_EN.md · CODE_WIKI.md · CODE_WIKI_EN.md · AGENTS.md

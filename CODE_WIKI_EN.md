@@ -74,7 +74,7 @@ The hand-maintained sources are the **5** root documents (`AGENTS.md` plus the C
 
 - **Project Name**: DouyinLiveRecorder (Douyin Live Recorder)
 - **Description**: A live-stream recorder for 51 platforms (Douyin, TikTok, YouTube, Kuaishou, etc.), with looped recording, multi-room recording and message push
-- **Version**: 4.9.0 (single source of truth: `pyproject.toml`)
+- **Version**: 5.0.0 (single source of truth: `pyproject.toml`)
 - **Python**: >=3.14 (compatible through 3.15; source of truth `pyproject.toml [tool.douyin-live-recorder]`, regression lock `tests/test_runtime_version_compat.py`)
 - **Node.js**: both 24.22.2 / 26.14.0 LTS lines are supported (CI runs tests and runtime detection on both; Docker switches via `NODE_MAJOR`)
 - **Author / License**: y123ao6 / MITNC-1.1
@@ -211,6 +211,7 @@ DouyinLiveRecorder/
 │   ├── ffmpeg_linux_download.py · ffmpeg_proc.py · video_postprocess.py
 │   ├── notify.py · recorder_status.py · config_io.py · config_bool.py · config_read.py
 │   ├── cookie_cache.py · log_archive.py · startup_cleanup.py
+│   ├── fast_retry.py · runtime_events.py   # bounded fast retry window · runtime event JSONL bridge (protocol 2.1)
 │   ├── http_config.py · async_http.py · sync_http.py · cdn_host_pin.py
 │   ├── web_api.py · web_models.py · web_config.py · web_tray.py
 │   ├── ui_theme.py · ui_scale.py · ui_i18n.py · ui_fonts.py · ui_icons.py
@@ -218,6 +219,7 @@ DouyinLiveRecorder/
 │   │   ├── recorder.py · danmaku_monitor.py · quality_monitor.py · shared.py
 │   │   └── pages/                       # dashboard · quality · config · runlog · danmaku
 │   ├── base.py · collector.py · danmaku_monitor.py · srt_writer.py · ws_client.py
+│   ├── danmaku_burn.py · danmaku_subtitle.py   # danmaku burn-in executor · jsonl -> ASS render layer
 │   ├── platforms/                       # douyin · douyu · huya · bilibili · twitch · _tars · _xbogus
 │   ├── proto/                           # douyin.proto · douyin_pb2.py · douyin_pb2.pyi
 │   └── javascript/                      # crypto-js.min.js · x-bogus.js · haixiu.js · liveme.js · migu.js
@@ -229,8 +231,9 @@ DouyinLiveRecorder/
 ├── docs/                                # agent-reference/ · changelog/ · worklog/
 ├── .github/                             # workflows/{ci,build-release,docker-publish,issue-translator}.yml · actions/retry
 ├── main.py · gui.py · web.py            # CLI / GUI / Web entry points
-├── i18n.py · msg_push.py · build_exe.py
+├── i18n.py · msg_push.py · shutdown_control.py · build_exe.py
 ├── requirements.txt · pyproject.toml · uv.lock
+├── docker/                              # 99-danmaku-font.conf (fontconfig CJK alias for danmaku burn-in)
 ├── Dockerfile · docker-compose.yaml · .dockerignore · .gitignore
 ├── .gitattributes · .pre-commit-config.yaml · pyrightconfig.json · .coveragerc-concurrency
 ├── index.html · StopRecording.vbs
@@ -832,7 +835,7 @@ def host_of(url: str) -> str: ...
 >
 > Note 2: Executable packaging requires PyInstaller, an optional build-time dependency: `pip install .[build]`
 >
-> (corresponding to `pyproject.toml`'s `[project.optional-dependencies] build`).
+> (corresponding to `pyproject.toml`'s `[project.optional-dependencies] build`, which also carries the Rust-extension build backend `maturin>=1.9,<2.0`, same range as `[build-system] requires`).
 
 ### External Dependencies
 
@@ -1163,7 +1166,7 @@ python build_exe.py --dual       # emit both zips: lite (no runtime) and full (f
 
 - `datas`: `src/javascript` (JS signing scripts), `i18n` (translations), `web` (frontend static assets) and `assets/app.ico`, all located via `__file__`, automatically collected into `_internal/` by PyInstaller.
 - `config/` does not go into `_internal`; it is copied beside the exe by `copy_external_binaries()` (see the directory convention).
-- `hiddenimports`: `i18n`, `src.async_http` (dynamically imported by main.py via `__import__`), `h2` (httpx[http2] lazy load); `a_web` additionally `collect_submodules('uvicorn')` (protocol modules imported by string).
+- `hiddenimports`: `i18n`, `src.async_http` (dynamically imported by main.py via `__import__`), `h2` (httpx[http2] lazy load), `exejs` (JS signing engine), `src._dlr_core` (PyO3 extension, conditional import needs explicit collection); `a_web` additionally `collect_submodules('uvicorn')` (protocol modules imported by string).
 - `excludes`: CLI excludes GUI/Web libraries (tkinter/customtkinter/pystray/PIL/PySide6/fastapi/uvicorn/starlette); GUI excludes Web libraries; Web excludes GUI libraries (tkinter/customtkinter/pystray; **since 2026-10-20 `PySide6` is no longer excluded** — the Web tray moved to QSystemTrayIcon); all three entries additionally exclude `brotlicffi` (fixes the post-packaging error of the `brotlicffi` module missing the `error` attribute; httpx auto-falls back when no brotli is present).
 
 **Version number**: Parsed from the `version` field of `pyproject.toml` (single source of truth), used for zip naming; falls back to `0.0.0` on parse failure. `main.py` also reads the version dynamically from `pyproject.toml` at runtime (prefers `importlib.metadata`, falls back to parsing the file directly).
@@ -1252,8 +1255,8 @@ Workflow file: `.github/workflows/ci.yml`, runs on push to main / PR, ensuring c
 
 | Job | Environment | Content |
 | --- | --- | --- |
-| `static` | py3.15 (highest supported) | `ruff format --check` + `ruff check` (E9/F821/F811/I) + `ty check` + `check_version.py` + `check_workflow_constants.py` + `check_runtime_pins.py` + `compile_po.py --check` + `check_annotations.py` + `check_skill_agents_consistency.py` + `sync_metadata.py --check` |
-| `typecheck` | py3.14 (lowest supported) | Install requirements + pinned mypy/pytest, then run `mypy` (linux target), `mypy --platform win32` and a `mypy --python-version 3.15` recheck; scope comes entirely from `pyproject.toml [tool.mypy].files` |
+| `static` | py3.15 (highest supported) | `ruff format --check` + `ruff check` (E9/F821/F811/I) + `check_version.py` + `check_workflow_constants.py` + `check_runtime_pins.py` + `compile_po.py --check` + `check_annotations.py` + `check_skill_agents_consistency.py` + `sync_metadata.py --check` |
+| `typecheck` | py3.14 (lowest supported) | Install requirements + pinned ty/mypy/pytest, then run `ty check`, `mypy` (linux target), `mypy --platform win32` and a `mypy --python-version 3.15` recheck; scope comes entirely from `pyproject.toml [tool.mypy].files` |
 | `test` | py3.14/3.15 × node24/26 | `pytest --cov=src --cov-report=term-missing` (global `fail_under=60` gate, `fail-fast: false`) + frontend `.mjs` cases on both Node lines + the `scripts/check_coverage.py` per-module gate (runs once on the minimum combination) + coverage.xml upload + optional Codecov |
 | `concurrency-test` | py3.14 | Concurrency-specific: under `COVERAGE_RCFILE=.coveragerc-concurrency` runs `test_concurrency_rate_limit.py` + `test_concurrency.py` + `test_async_http_lock.py` (dedicated config sets no global threshold) |
 | `integration-verify` | py3.14 + Node 24/26 | runs on both `node_matrix` lines; apt install ffmpeg; verify the ffmpeg/node binaries are discoverable, and call `check_ffmpeg_installed()` / `check_nodejs_installed()` to verify detection logic |
@@ -1285,7 +1288,7 @@ Workflow file: `.github/workflows/build-release.yml` (job name `Build (${{ matri
 ### 8. Local Packaging Steps
 
 ```bash
-pip install .[build]              # install the packager (PyInstaller)
+pip install .[build]              # install the packager (PyInstaller + maturin build backend)
 python build_exe.py --smoke      # build + smoke test
 python build_exe.py --smoke --dual  # same shape as CI: lite + full artifacts
 # output: dist/DouyinLiveRecorder/ release directory + dist/DouyinLiveRecorder-vX.Y.Z-*.zip

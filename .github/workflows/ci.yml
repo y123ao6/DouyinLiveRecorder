@@ -381,7 +381,7 @@ jobs:
   # 两条命令均不带路径参数、共用同一 [tool.mypy].files 范围（见下方 Run mypy 两步）。
   #
   # 检查范围**不再写在命令行**：pyproject [tool.mypy].files 是唯一事实源
-  # （src/ + 根入口 main.py/gui.py/web.py/i18n.py/msg_push.py + build_exe.py +
+  # （src/ + 根入口 main.py/gui.py/web.py/i18n.py/msg_push.py/shutdown_control.py + build_exe.py +
   # scripts/ + tests/），CI 与本地都直接跑 `mypy` 消费它，避免覆盖面漂移。
   # 早前只跑 `mypy src/` 时，根目录入口的漏 import（如 gui.py 的 logger /
   # session_id 未定义 —— 均为运行时 NameError）完全逃逸，故此处扩到全量代码；

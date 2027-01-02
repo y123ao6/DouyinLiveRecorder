@@ -20,6 +20,7 @@
     "web.py",
     "i18n.py",
     "msg_push.py",
+    "shutdown_control.py",
     "build_exe.py",
     "scripts",
     "tests"

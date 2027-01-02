@@ -74,7 +74,7 @@
 
 - **项目名称**: DouyinLiveRecorder (抖音直播录制器)
 - **描述**: 支持抖音、TikTok、YouTube、快手等 51 个平台的直播录制工具，支持循环录制、多人录制、消息推送
-- **版本**: 4.9.0（唯一事实源 `pyproject.toml`）
+- **版本**: 5.0.0（唯一事实源 `pyproject.toml`）
 - **Python**: >=3.14（兼容至 3.15；范围事实源 `pyproject.toml [tool.douyin-live-recorder]`，回归锁 `tests/test_runtime_version_compat.py`）
 - **Node.js**: 24.22.2 / 26.14.0 两条 LTS 均受支持（CI 双线跑测试与运行时探测，Docker 用 `NODE_MAJOR` 切换）
 - **作者 / 开源协议**: y123ao6 / MITNC-1.1
@@ -255,6 +255,10 @@ DouyinLiveRecorder/
 │   ├── ws_client.py                     # 弹幕 WebSocket 传输层（各平台弹幕共用，proxy=None 直连）
 │   ├── log_archive.py                   # 运行日志归档（停止录制流程收尾：四日志按时间戳改名）
 │   ├── startup_cleanup.py              # 启动期陈旧字节码缓存清理（白名单根 + 源码内容哈希哨兵）
+│   ├── fast_retry.py                    # 录制结束后有界快速重试窗口（上游 e002 适配，默认关闭）
+│   ├── runtime_events.py                # 运行时事件 JSONL 桥接（协议 2.1，含 runtime_stopping / runtime_stopped）
+│   ├── danmaku_subtitle.py              # 弹幕 jsonl → ASS 渲染纯函数层（上游弹幕烧录链适配）
+│   ├── danmaku_burn.py                  # 弹幕烧录执行层（ffprobe 探测 / ASS 切片 / ffmpeg 烧录 / 启动补烧）
 │   ├── platforms/                       # 各平台弹幕客户端：Douyin/Douyu/Huya/Bilibili/Twitch + 私有签名 _tars/_xbogus
 │   └── proto/                           # 抖音弹幕 protobuf（douyin.proto + 生成的 douyin_pb2）
 ├── web/                                 # Web 管理面板前端
@@ -281,6 +285,7 @@ DouyinLiveRecorder/
 ├── web.py                               # Web 管理面板入口
 ├── i18n.py                              # 国际化实现（print 翻译包装）
 ├── msg_push.py                          # 消息推送模块
+├── shutdown_control.py                  # 单实例优雅退出控制（127.0.0.1 token 鉴权 + --stop --pid）
 ├── index.html                           # 独立 M3U8/FLV 播放器页面
 ├── StopRecording.vbs                    # Windows 停止录制脚本
 ├── build_exe.py                         # PyInstaller 打包脚本（CLI/GUI/Web 三入口）
@@ -301,6 +306,7 @@ DouyinLiveRecorder/
 │   ├── extract_i18n_strings.py         # i18n 待翻译串提取
 │   ├── smoke_test.py / smoke_web.json / _ci_web_smoke.sh
 │   └── sync_version.py
+├── docker/                              # 镜像构建辅助（99-danmaku-font.conf 中文字体别名）
 ├── Dockerfile                          # Docker 构建文件（多阶段）
 ├── docker-compose.yaml                 # Docker Compose（recorder/web/gui 三服务）
 ├── .dockerignore                       # Docker 构建上下文排除文件
@@ -918,7 +924,7 @@ def host_of(url: str) -> str: ...
 >
 > 注 2：可执行文件打包需 PyInstaller，属于构建期可选依赖：`pip install .[build]`
 >
-> （对应 `pyproject.toml` 的 `[project.optional-dependencies] build`）。
+> （对应 `pyproject.toml` 的 `[project.optional-dependencies] build`，同一 extra 还包含 Rust 扩展构建后端 `maturin>=1.9,<2.0`，与 `[build-system] requires` 同源）。
 
 ### 外部依赖
 
@@ -1250,9 +1256,9 @@ python build_exe.py --dual       # 同时生成 lite（无运行时）与 full�
 
 **数据文件与隐藏导入**：
 
-- `datas`：`src/javascript`（JS 签名脚本）、`i18n`（翻译）、`web`（前端静态资源），均经 `__file__` 定位，PyInstaller 自动收进 `_internal/`。
+- `datas`：`src/javascript`（JS 签名脚本）、`i18n`（翻译）、`web`（前端静态资源）、`assets/app.ico`（应用图标），均经 `__file__` 定位，PyInstaller 自动收进 `_internal/`。
 - `config/` 不进 `_internal`，由 `copy_external_binaries()` 复制到 exe 同级（见目录规范）。
-- `hiddenimports`：`i18n`、`src.async_http`（main.py 经 `__import__` 动态导入）、`h2`（httpx[http2] 懒加载）；`a_web` 额外 `collect_submodules('uvicorn')`（协议模块按字符串导入）。
+- `hiddenimports`：`i18n`、`src.async_http`（main.py 经 `__import__` 动态导入）、`h2`（httpx[http2] 懒加载）、`exejs`（JS 签名执行引擎）、`src._dlr_core`（PyO3 扩展，条件导入需显式收集）；`a_web` 额外 `collect_submodules('uvicorn')`（协议模块按字符串导入）。
 - `excludes`：CLI 排除 GUI/Web 库（tkinter/customtkinter/pystray/PIL/PySide6/fastapi/uvicorn/starlette）；GUI 排除 Web 库；Web 排除 GUI 库（tkinter/customtkinter/pystray；**2026-10-20 起不再排除 `PySide6`**——Web 托盘已迁 QSystemTrayIcon）；三个入口均额外排除 `brotlicffi`（修复打包后 brotlicffi 模块缺失 `error` 属性的报错，httpx 无 brotli 时自动回退）。
 
 **版本号**：从 `pyproject.toml` 的 `version` 字段解析（单一事实源），用于 zip 命名，解析失败回退 `0.0.0`。`main.py` 运行时同样从 `pyproject.toml` 动态读取版本号（优先 `importlib.metadata`，回退直接解析文件）。
@@ -1341,8 +1347,8 @@ def _app_root() -> str:
 
 | Job | 运行环境 | 内容 |
 | --- | --- | --- |
-| `static` | py3.15（最高支持版本） | `ruff format --check` + `ruff check`（E9/F821/F811/I）+ `ty check` + `check_version.py` + `check_workflow_constants.py` + `check_runtime_pins.py` + `compile_po.py --check` + `check_annotations.py` + `check_skill_agents_consistency.py` + `sync_metadata.py --check` |
-| `typecheck` | py3.14（最低支持版本） | 安装 requirements + 固定版 mypy/pytest 后运行无参 `mypy`（linux 目标）、`mypy --platform win32` 与 `mypy --python-version 3.15` 复核趟；范围由 `pyproject.toml [tool.mypy].files` 定义 |
+| `static` | py3.15（最高支持版本） | `ruff format --check` + `ruff check`（E9/F821/F811/I）+ `check_version.py` + `check_workflow_constants.py` + `check_runtime_pins.py` + `compile_po.py --check` + `check_annotations.py` + `check_skill_agents_consistency.py` + `sync_metadata.py --check` |
+| `typecheck` | py3.14（最低支持版本） | 安装 requirements + 固定版 ty/mypy/pytest 后运行 `ty check`、无参 `mypy`（linux 目标）、`mypy --platform win32` 与 `mypy --python-version 3.15` 复核趟；范围由 `pyproject.toml [tool.mypy].files` 定义 |
 | `test` | py3.14/3.15 × node24/26 | `pytest --cov=src --cov-report=term-missing`（全局 `fail_under=60` 门禁，`fail-fast: false`）+ 前端 `.mjs` 用例在两条 Node 线上各跑一次 + `scripts/check_coverage.py` 逐模块门禁（仅最低版本组合跑一次）+ coverage.xml 上传 + 可选 Codecov |
 | `concurrency-test` | py3.14 | 并发专项：`COVERAGE_RCFILE=.coveragerc-concurrency` 下跑 `test_concurrency_rate_limit.py` + `test_concurrency.py` + `test_async_http_lock.py`（专用配置不设全局阈值） |
 | `integration-verify` | py3.14 + Node 24/26 | 按 `node_matrix` 双线；apt 装 ffmpeg；验证 ffmpeg/node 二进制可发现，并调 `check_ffmpeg_installed()` / `check_nodejs_installed()` 验证探测逻辑 |
@@ -1374,7 +1380,7 @@ def _app_root() -> str:
 ### 8. 本地打包步骤
 
 ```bash
-pip install .[build]              # 安装打包器（PyInstaller）
+pip install .[build]              # 安装打包器（PyInstaller + maturin 构建后端）
 python build_exe.py --smoke      # 打包 + 冒烟测试
 python build_exe.py --smoke --dual  # 与 CI 一致：lite + full 双产物
 # 产物：dist/DouyinLiveRecorder/ 发布目录 + dist/DouyinLiveRecorder-vX.Y.Z-*.zip

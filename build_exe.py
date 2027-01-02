@@ -324,7 +324,9 @@ def preflight_syntax_check() -> None:
     # IndentationError 暴露、且混在长日志里难定位；提前编译可在几秒内以明确的文件名+行号失败。
     import py_compile
 
-    targets = [PROJECT_ROOT / name for name in ("main.py", "gui.py", "web.py", "i18n.py", "msg_push.py")]
+    targets = [
+        PROJECT_ROOT / name for name in ("main.py", "gui.py", "web.py", "i18n.py", "msg_push.py", "shutdown_control.py")
+    ]
     targets += sorted((PROJECT_ROOT / "src").rglob("*.py"))
     for path in targets:
         if not path.is_file():

@@ -153,13 +153,13 @@ DouyinLiveRecorder/
 ├── config/                     # config.ini（主配置）+ URL_config.ini（直播间列表）
 ├── assets/app.ico              # 应用图标（GUI 托盘 / Web favicon / 打包产物）
 ├── src/
-│   ├── 入口与调度：__init__ · spider · stream · stream_select · scheduler · room
+│   ├── 入口与调度：__init__ · spider · stream · stream_select · scheduler · room · fast_retry · runtime_events
 │   ├── 基础设施：utils · logger · proxy · ttwid · http_config · async_http · sync_http
 │   ├── 配置与安装：config_io · config_bool · config_read · node_install · ffmpeg_*
 │   ├── 录制后处理：ffmpeg_proc · video_postprocess · notify · recorder_status
 │   ├── Web：web_api · web_models · web_config · web_tray
 │   ├── GUI：gui_qt/（app · main_window · theme · widgets · tray · settings_dialog · pages 五页）+ ui_*
-│   ├── 弹幕：base · collector · danmaku_monitor · srt_writer · ws_client · platforms/ · proto/
+│   ├── 弹幕：base · collector · danmaku_monitor · srt_writer · ws_client · danmaku_burn · danmaku_subtitle · platforms/ · proto/
 │   └── javascript/             # 5 个签名脚本
 ├── web/                        # index.html · app.js · motion.js · style.css
 ├── i18n/                       # zh_CN po/mo（913 键 + 头部 = 914 条）· en_US.json · en_GB.json · zh_TW.yaml
@@ -168,9 +168,10 @@ DouyinLiveRecorder/
 ├── tests/                      # pytest 用例 + frontend/*.mjs
 ├── docs/                       # agent-reference · changelog · gui-redesign · rust-acceleration · worklog
 ├── main.py / gui.py / web.py   # CLI / GUI / Web 三个入口
-├── i18n.py · msg_push.py · build_exe.py
+├── i18n.py · msg_push.py · shutdown_control.py · build_exe.py
 ├── requirements.txt · pyproject.toml · uv.lock
 ├── rust/                       # PyO3 扩展 src._dlr_core（Cargo.toml + rust-toolchain.toml + src/）
+├── docker/                     # 镜像构建辅助（99-danmaku-font.conf 中文字体别名）
 ├── Dockerfile · docker-compose.yaml · .dockerignore · .gitignore · .gitattributes
 ├── index.html · StopRecording.vbs
 └── README.md · README_EN.md · CODE_WIKI.md · CODE_WIKI_EN.md · AGENTS.md

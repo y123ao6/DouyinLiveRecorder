@@ -39,6 +39,7 @@ src/notify.py
 src/proxy.py
 src/recorder_status.py
 src/room.py
+src/runtime_events.py
 src/scheduler.py
 src/spider.py
 src/srt_writer.py
@@ -211,6 +212,7 @@ tests/test_regression_wp_b_netguard.py
 tests/test_review_20261226_regressions.py
 tests/test_room.py
 tests/test_run_gates.py
+tests/test_runtime_events.py
 tests/test_runtime_version_compat.py
 tests/test_scheduler.py
 tests/test_scripts_error_paths.py
