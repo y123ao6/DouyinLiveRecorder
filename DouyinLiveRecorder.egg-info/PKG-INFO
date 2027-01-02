@@ -91,6 +91,9 @@ Dynamic: license-file
 | 📊 **画质监控** | 实时检测各直播间实际画质，画质降级时自动告警 |
 | 💬 **弹幕录制** | 抖音 / 斗鱼 / 虎牙 / B站 / TwitchTV 弹幕采集，按分片输出 SRT 字幕，与视频同起同停 |
 | 👀 **弹幕监控** | 独立的弹幕实时查看模式（不落盘），GUI 与 Web 面板均可查看 |
+| 🎞️ **弹幕烧录** | 可选将弹幕渲染为 ASS 并烧录进视频（产出「原名_弹幕.<原扩展名>」，原文件保留），支持滚动/固定、类型白名单、礼物门槛与启动补烧；Docker 镜像内置中文字体别名 |
+| ⚡ **快速重试** | 录制结束后可选有界快速复检窗口（间隔 / 窗口 / 冷却四项配置，按直播间独立计时，默认关闭） |
+| 🛑 **优雅退出** | 单实例本机 `127.0.0.1` token 鉴权控制通道，支持 `python main.py --stop --pid <PID>`；运行时事件 2.1 下发 `runtime_stopping` / `runtime_stopped` |
 | 🏷️ **主播名自动更新** | 主播改名后自动同步 `URL_config.ini` 并重命名录制目录与文件 |
 | 📱 **消息推送** | 支持钉钉、微信、邮箱、TG、Bark、NTFY、PushPlus 等推送 |
 | 🐳 **Docker 支持** | 支持 Docker 容器化部署，开箱即用 |
@@ -156,7 +159,9 @@ docker run -d -v ./config:/app/config -v ./downloads:/app/downloads -v ./logs:/a
 ```
 
 > 容器内 FFmpeg 与 Node.js 由镜像自带（apt 安装），无需挂载本地 `ffmpeg/`、`node/` 目录；
-> `config/`、`downloads/`、`logs/`、`backup_config/` 通过卷挂载持久化。
+> `config/`、`downloads/`、`logs/`、`backup_config/` 通过卷挂载持久化。容器以非 root 的 `recorder`
+> 用户运行，若用上面的 `docker run` 直接 bind mount 宿主机目录，需保证属主为 UID 1000
+> （或改用 compose 中的命名卷 `dlr_downloads` / `dlr_logs` / `dlr_backup_config`）。
 > 不想本地构建时，可直接拉取 GHCR 上的预构建多架构镜像（`linux/amd64` + `linux/arm64`），
 > 命令见下方「🐋 Docker 部署」的「拉取预构建的多架构镜像（GHCR）」小节。
 
@@ -215,7 +220,7 @@ DouyinLiveRecorder/
 ├── assets/app.ico              # 应用图标（GUI 托盘 / Web favicon / 打包产物）
 ├── src/
 │   ├── 入口与调度：__init__ · spider · stream · stream_select · scheduler · room · fast_retry · runtime_events
-│   ├── 基础设施：utils · logger · proxy · ttwid · http_config · async_http · sync_http
+│   ├── 基础设施：utils · logger · proxy · ttwid · http_config · async_http · sync_http · cdn_host_pin · cookie_cache · log_archive · startup_cleanup
 │   ├── 配置与安装：config_io · config_bool · config_read · node_install · ffmpeg_*
 │   ├── 录制后处理：ffmpeg_proc · video_postprocess · notify · recorder_status
 │   ├── Web：web_api · web_models · web_config · web_tray
@@ -223,9 +228,9 @@ DouyinLiveRecorder/
 │   ├── 弹幕：base · collector · danmaku_monitor · srt_writer · ws_client · danmaku_burn · danmaku_subtitle · platforms/ · proto/
 │   └── javascript/             # 5 个签名脚本
 ├── web/                        # index.html · app.js · motion.js · style.css
-├── i18n/                       # zh_CN po/mo（913 键 + 头部 = 914 条）· en_US.json · en_GB.json · zh_TW.yaml
+├── i18n/                       # zh_CN po/mo（961 键 + 头部 = 962 条）· en_US.json · en_GB.json · zh_TW.yaml
 ├── downloads/ · logs/ · backup_config/  # 运行时产物（git 忽略）
-├── scripts/                    # run_gates · check_* · compile_po · sync_metadata · smoke_test · sync_version
+├── scripts/                    # run_gates · check_* · compile_po · sync_metadata · smoke_test · sync_version · extract_i18n_strings · report_bundle_size · douyin_live_recorder_standalone
 ├── tests/                      # pytest 用例 + frontend/*.mjs
 ├── docs/                       # agent-reference · changelog · gui-redesign · rust-acceleration · worklog
 ├── main.py / gui.py / web.py   # CLI / GUI / Web 三个入口
@@ -288,6 +293,12 @@ language =
 最大同时录制数(0为不限制) = 0
 # 循环时间(秒) - 直播状态检测间隔（默认 60）
 循环时间(秒) = 60
+# 录制结束后短时加速复检（默认关闭，保留原有「结束后 30 秒复检一次」行为）
+# 四项仅开启快速检测时生效：间隔 15~300、窗口 60~1800、冷却 300~86400 秒，越界夹取、非法值回落默认
+录制结束后快速检测(是/否) = 否
+快速检测间隔(秒) = 30
+快速检测窗口(秒) = 300
+快速检测冷却(秒) = 900
 # 排队读取网址时间(秒)
 排队读取网址时间(秒) = 0
 # 是否显示循环秒数
@@ -337,6 +348,23 @@ mp4格式重新编码为h264 = 否
 弹幕分片时长(秒) = 1800
 # 弹幕录制平台(逗号分隔) - 目前支持的 5 个平台
 弹幕录制平台(逗号分隔) = 斗鱼直播,B站直播,虎牙直播,抖音直播,TwitchTV
+# ---- 弹幕烧录（产出「原名_弹幕.<原扩展名>」，原文件保留；逐段重编码耗时较长，默认关闭）----
+# 显示方式：滚动 = 从右往左飘屏；固定 = 停在顶部一条条换
+弹幕显示方式(滚动/固定) = 滚动
+# 参与字幕的消息类型：chat=评论 superChat=醒目留言 gift=礼物 emoji=表情
+弹幕字幕包含的消息类型(逗号分隔) = chat,superChat,gift,emoji
+# 礼物最低钻石数门槛；0 = 全部显示
+弹幕礼物最低钻石数 = 0
+# 画面上同时最多飘几行
+弹幕最多同时显示行数 = 4
+# 滚动模式 = 一条弹幕从右飘到左的秒数；固定模式 = 每条停留的秒数
+弹幕单条显示时长(秒) = 8
+# 弹幕字号（按 1080p 画面计）；竖屏或 4K 录制可按需调到 30~60
+弹幕字号(像素) = 40
+# 录完自动把弹幕烧进画面（仅在弹幕录制开启且非音频录制时生效）
+录制完成后自动将弹幕烧录到视频(是/否) = 否
+# 上次没烧完（断电/强退）的场次，下次启动时自动补烧（仅在烧录开启时生效）
+启动时自动补烧遗漏的弹幕(是/否) = 是
 # 单次录制时长上限（秒）；0 表示不限制
 单次录制时长上限(秒,0为不限制) = 0
 ```
@@ -550,6 +578,7 @@ https://www.douyin.com/user/MS4wLjABAAAA3kr2yA4aRD-sjf9cx8xkOH8Di3RjktpKcAvqIetp
 | `DOUYIN_SKIP_RUNTIME_CHECK` | 导入 `src` 时跳过 Node.js 运行时检查与自动安装，供测试 / CI / 静态工具使用 |
 | `DLR_GUI_PARENT` | 标记当前进程为 GUI 父进程（内部使用，日志归档等场景识别） |
 | `DLR_RUNTIME_SHA256` | 发布路径按槽位注入目标运行时哈希（JSON），优先于在线值、冲突只告警不覆盖；用于逐字节复现 |
+| `DLR_RUNTIME_PIN_SOURCE` | `build_exe.py` 运行时二进制在线来源档位：`off` / `verify` / `adopt`（默认 `off`；发布工作流 `build-release.yml` 使用 `adopt`） |
 
 ## 🎬 使用说明
 
@@ -593,20 +622,24 @@ python web.py
 - **弹幕查看**：读取弹幕监控枢纽快照，实时展示各房间弹幕事件
 - **语言切换**：顶栏语言选择器，四语即时切换（写回配置并热切换进程内翻译，无需重启）
 
-主要 API 路由（均需 Token，认证关闭时除外）：
+主要 API 路由（`/api/*` 除 `/api/auth/status`、`/health` 与 `/api/login` 外均需 Token，认证关闭时放行；`/favicon.ico` 公开）：
 
 | 路由 | 方法 | 功能 |
 | --- | --- | --- |
-| `/api/login` | POST | 密码登录，返回 Token |
+| `/api/login`、`/api/logout` | POST | 密码登录返回 Token / 登出并吊销当前 Token |
+| `/api/auth/status`、`/health` | GET | 认证状态 / 服务探活（均公开，`/health` 不受 `web_auth_enable` 支配） |
 | `/api/status` | GET | 录制状态（含实际画质） |
 | `/api/status/stream` | GET | 录制状态 SSE 流 |
+| `/api/recording/toggle` | POST | 全局开始 / 停止录制 |
 | `/api/rooms` | GET/POST/PUT/DELETE | 直播间增删改查 |
 | `/api/rooms/toggle` | POST | 启用 / 禁用直播间 |
+| `/api/rooms/quality`、`/api/rooms/qualities` | PUT / GET+PUT | 单个直播间画质设置 / 画质列表查询与批量设置 |
 | `/api/config` | GET/PUT | 读取 / 修改配置 |
 | `/api/language` | GET/PUT | 查询 / 切换界面语言 |
 | `/api/files`、`/api/files/download` | GET | 录制文件浏览与下载 |
 | `/api/logs` | GET | 查询最近 N 行日志 |
 | `/api/danmaku` | GET | 弹幕监控快照 |
+| `/api/icon`、`/favicon.ico` | POST / GET | 上传面板与托盘图标 / 浏览器标签图标（公开） |
 
 Web 模式与命令行模式共用同一录制引擎与配置文件，直播间地址的增删改会自动被录制主循环热加载。
 
@@ -667,6 +700,29 @@ Windows 下控制台默认「最小化到系统托盘」（`web_minimize_to_tray
 - **监控边车日志**：弹幕监控事件同时写入 `logs/danmaku_monitor.jsonl`（5MB 轮转）
 - 抖音弹幕在 Cookie 为空时会自动获取访客 ttwid；B站弹幕会自动获取真实 buvid（登录 cookie → spi 接口 → 首页 Set-Cookie → 随机兜底）
 
+**弹幕字幕与烧录**（上游弹幕烧录链移植，依赖零新增）：
+
+- 开启烧录后，采集器在写 SRT 的同时落盘 `<基础名>.danmaku.jsonl`（逐行 `ts` / `type` / `user` / `content` / `offset`，`offset` 与 SRT 共用录制起点单调时钟锚点）；`src/danmaku_subtitle.py` 将 jsonl 渲染为 ASS（滚动 `\an7`+`\move` 多轨道飘屏或固定顶部轮换，礼物 / 表情独立样式，默认白名单 `chat,superChat,gift,emoji`），`src/danmaku_burn.py` 负责 ffprobe 探测 / ASS 切片平移 / ffmpeg `ass=` 烧录
+- 开启 `录制完成后自动将弹幕烧录到视频(是/否)` 后，录完按实际分辨率重排字幕并烧进画面，产出 `<原名>_弹幕.<原扩展名>`（原文件保留、产物已存在则幂等跳过）；分段录像按前段实际时长累加偏移**串行**处理，避免 ffmpeg 关键帧切段边界导致的时间轴漂移；烧录是逐段重编码的重活，独立后台线程执行、不占转码池
+- `启动时自动补烧遗漏的弹幕(是/否)`（默认「是」）会在启动时扫描未烧完场次（ASS 文件 mtime 超过 600 秒才扫、已带 `_弹幕` 的产物跳过），仅在烧录开关开启时生效
+- 显示面由 8 项配置控制：`弹幕显示方式(滚动/固定)`、`弹幕字幕包含的消息类型(逗号分隔)`、`弹幕礼物最低钻石数`、`弹幕最多同时显示行数`、`弹幕单条显示时长(秒)`、`弹幕字号(像素)`、`录制完成后自动将弹幕烧录到视频(是/否)`、`启动时自动补烧遗漏的弹幕(是/否)`；仅非音频录制且弹幕录制开启时工作
+- Docker 镜像内置 `fonts-wqy-microhei` 与 `docker/99-danmaku-font.conf` 别名（微软雅黑 / SimHei / Noto Sans CJK SC → WenQuanYi Micro Hei），避免 libass 找不到中文字体时画面出现空白方块
+
+### 录制结束后快速重试
+
+默认关闭的录制结束后加速复检，由 `[录制设置]` 的 4 项配置控制（配置示例见「基础配置」）：
+
+| 配置项 | 默认值 | 作用 |
+| --- | --- | --- |
+| `录制结束后快速检测(是/否)` | 否 | 总开关；关闭时保留原有「结束后 30 秒复检一次」行为 |
+| `快速检测间隔(秒)` | 30 | 窗口内复检间隔（夹取 15~300） |
+| `快速检测窗口(秒)` | 300 | 录制结束后保持加速的时长（夹取 60~1800） |
+| `快速检测冷却(秒)` | 900 | 窗口结束后的强制冷却，防止反复加速（夹取 300~86400） |
+
+- 窗口状态按直播间 URL 保存在进程内（`src/fast_retry.py`），房间线程退出后由主循环重新拉起时仍可复用同一窗口；使用单调时钟，配置值越界夹取、非法值回落默认
+- 仅在「录制自然结束 / 后端异常退出」时开启窗口；离线监测、禁用、退出、停止、磁盘限流均不开启，重复结束不续期；禁用开关会同时取消活动窗口与冷却
+- 开启后替代旧的一次性 30 秒快检，但 `sum(error_window)>=5` 的 +60 秒错误退避仍优先；四语 i18n 与 `runtime_events` 2.1 同步覆盖该路径
+
 ### 主播名自动更新
 
 开启 `是否自动更新主播名(是/否)`（默认「是」）后，程序在每轮解析到最新主播名时，若与 `URL_config.ini` 中记录的名称不同，会自动完成两件事：
@@ -697,11 +753,13 @@ Windows 下控制台默认「最小化到系统托盘」（`web_minimize_to_tray
 - **热切换**：GUI 侧边栏语言选择器、Web 面板顶栏语言选择器、直接编辑 `config.ini` 三种途径均可切换；命令行主循环每轮检测配置变化并即时重载翻译，**无需重启进程**（录制中的 ffmpeg 子进程不受影响）
 - 翻译不再依赖 `LANG` / `LANGUAGE` 环境变量（Windows 普遍未设置）
 - `zh_TW.yaml` 需要 `PyYAML`；缺失时仅损失该语言，其余格式不受影响
+- `web/app.js` 另内置一套独立的 Web 面板前端四语目录（141 键），与后端 `i18n/` 目录（各 961 键）互不相通
 
 ### 停止录制
 
 - **Windows**：执行 `StopRecording.vbs` 或在命令行按 `Ctrl+C`
 - **Linux/macOS**：在命令行按 `Ctrl+C`
+- **单实例优雅退出（Windows / Linux / macOS）**：`python main.py --stop --pid <PID>`（或 `douyin-recorder --stop --pid <PID>`）。录制器在 `logs/runtime_control.<pid>.json` 原子写入本机 `127.0.0.1` 控制地址与随机 token，退出命令经 token 常量时间比对请求有序退出（不杀进程、不触发 banner / 配置读取 / 日志归档 / 备份线程）；外部请求退出时会等待房间线程排空并下发 `runtime_stopping` / `runtime_stopped` 事件（`src/runtime_events.py` 协议 2.1）。Web 模式不启动该控制服务
 - **Docker**：执行 `docker-compose stop`
 
 ### 注意事项
@@ -769,7 +827,8 @@ docker compose up -d
 # Web 管理面板模式（映射 8000 端口，浏览器访问 http://localhost:8000）
 docker compose --profile web up -d
 
-# GUI 模式（需 X11 显示环境，先在宿主机执行 xhost +local:）
+# GUI 模式（需 X11 显示环境，先在宿主机执行 xhost +local:，
+# 并取消 docker-compose.yaml 中 gui 服务 DISPLAY 与 /tmp/.X11-unix 挂载的注释）
 docker compose --profile gui up -d
 ```
 
@@ -813,7 +872,7 @@ ports:
 
 - **多阶段构建**：builder 阶段安装依赖到虚拟环境，runtime 阶段精简镜像
 - **非 root 用户**：使用 `recorder` 用户运行，提升安全性
-- **健康检查**：自动检测 `main.py` 或 `web.py` 进程是否存活
+- **健康检查**：自动检测 `main.py` 或 `web.py` 进程是否存活（GUI 镜像覆盖为 `gui.py`）
 - **资源限制**：默认限制 2 CPU / 2G 内存（可在 docker-compose.yaml 调整）
 - **日志轮转**：单文件 50MB，最多保留 3 份
 - **内置 Node.js LTS（24 / 26 两条线）**：用于运行 JavaScript 签名脚本；镜像默认 24，`--build-arg NODE_MAJOR=26` 切到 26，两条线的 NodeSource 脚本都钉 SHA256
@@ -876,7 +935,7 @@ pytest
 
 > **五工具质量门禁**：本项目以 `mypy`（src + tests）/ `basedpyright`（本地补充）/ `pytest`（0 warnings）/ `ruff format --check` + `ruff check` / `ty check` 联合作为质量门禁，CI 全绿为合入前提。通过数与覆盖率以最近一次门禁输出为准。
 
-> **门禁一键入口**：`python scripts/run_gates.py` 按固定顺序跑完全部 `--check` 型门禁（任一失败非 0 退出），覆盖率门槛另由 `python scripts/check_coverage.py` 把关；具体命令与版本以 [`AGENTS.md`](AGENTS.md)「格式化命令」为准。
+> **门禁一键入口**：`python scripts/run_gates.py` 按固定顺序跑完全部 `--check` 型门禁，并在末尾追加一次全量 `pytest -q` 检查 warnings summary（任一失败非 0 退出），覆盖率门槛另由 `python scripts/check_coverage.py` 把关；门禁命令须带 `PYTHONUTF8=1`（GBK locale 防跳过），具体命令与版本以 [`AGENTS.md`](AGENTS.md)「格式化命令」为准。
 
 > **测试说明**：`tests/test_web_api.py` 的符号链接相关用例（`TestListFiles::test_broken_symlink_skipped` / `test_symlink_outside_skipped`）在无法创建真实符号链接的环境（未开启开发者模式的 Windows、部分沙箱）会自动 `pytest.skip`，属正常现象，不代表代码缺陷。
 
@@ -1025,6 +1084,34 @@ brew install node
 本项目基于 [MITNC-1.1 License](LICENSE) 开源，欢迎 Star 和 Fork！
 
 ## ⏳ 更新日志
+
+### v5.0.0 (2027-01-02) — 上游弹幕烧录链适配移植（ASS 渲染 / ffmpeg 烧录 / jsonl / 启动补烧 / Docker 中文字体）/ 上游 DLR_4.0.7_e002 有界快速重试与单实例鉴权优雅退出（runtime_events 2.1）/ Web 面板多语言维护与四语目录同步至 961 键 / 版本与元数据对齐至 5.0.0
+
+> 本版本（v5.0.0，2027-01-02）是一次「弹幕烧录落地 + 退出与重试控制补全 + 多语言收口」周期：① **弹幕烧录**——移植上游弹幕渲染与烧录链，采集侧增写 `<基础名>.danmaku.jsonl`，新增 `src/danmaku_subtitle.py` / `src/danmaku_burn.py` 与 8 项配置，Docker 镜像补中文字体与 fontconfig 别名；② **快速重试与优雅退出**——适配上游 DLR_4.0.7_e002，新增 `src/fast_retry.py`（4 项配置，默认关闭）与根目录 `shutdown_control.py`（`--stop --pid` 本机 token 鉴权控制），`src/runtime_events.py` 升至 2.1；③ **多语言与维护**——GUI 可见文案补译、英译目录错值修正，四语键集统一至 961 键，Web 面板 `fmtTime` / 超时错误 / `aria-label` 随语言切换，内嵌面板目录 139 → 141；④ **版本对齐**——`pyproject.toml` / `rust/Cargo.toml` / `uv.lock` / egg-info 版本号统一为 5.0.0。**运行时依赖零增删（仍 17 条）**，详细根因与验证见 [CODE_WIKI.md](CODE_WIKI.md) 与 [归档卷](docs/changelog/code-wiki-history-zh.md)。
+
+**✨ 新增功能 / 改进**
+- **弹幕字幕与烧录链**：`src/danmaku_subtitle.py` 提供 jsonl → SRT/ASS 纯函数渲染（滚动 / 固定、礼物与表情样式、类型白名单 `chat,superChat,gift,emoji`）；`src/danmaku_burn.py` 参数化封装 ffprobe 探测 / ASS 切片平移 / ffmpeg `ass=` 烧录 / 分段串行偏移 / 启动补烧；`src/collector.py` 增写 `<base>.danmaku.jsonl`（offset 与 SRT 共用单调时钟锚点）；产出「原名_弹幕.<原扩展名>」并保留原文件
+- **录制结束后快速重试**：`src/fast_retry.py::FastRetryWindow` 按 URL 跨房间线程交接复用有界窗口与冷却（单调时钟、越界夹取、非法值回落），新增 4 项配置键，默认关闭并保留旧的一次性 30 秒快检，`sum(error_window)>=5` 的 +60 秒错误退避仍优先
+- **单实例优雅退出**：根目录 `shutdown_control.py` 在 `logs/runtime_control.<pid>.json` 原子发布本机 `127.0.0.1` 控制描述与随机 token，`python main.py --stop --pid <PID>` 早退请求有序退出（不触发 banner / 配置读取 / 日志归档 / 备份线程）；`src/runtime_events.py` 升至 2.1，新增 `runtime_stopping` / `runtime_stopped` 与退出原因
+- **Docker 中文字体**：Dockerfile 装 `fonts-wqy-microhei` + fontconfig，新增 `docker/99-danmaku-font.conf` 别名，解决 libass 找不到中文字体时烧录画面出现空白方块
+- **四语 i18n 与 Web 面板多语言**：补齐 2 条未接 `i18n.tr` 的 GUI 可见文案，修正 en_US / en_GB 错语译文与拼写；`web/app.js` 的 `fmtTime` 按语言格式化、超时与网络异常本地化、新增 `aria-label` 语言同步，四语目录各 961 键、`zh_CN.mo` 962 条，面板内嵌四语目录 141 键
+
+**🐛 修复的问题**
+- 配置编码容错：`src/utils.py::read_text_auto`（utf-8-sig / utf-8 / gbk / gb18030 依次尝试）接入三处配置读取点，记事本另存为 ANSI / GBK 后不再启动崩溃，重复键检测同步改为容错读取
+- Web 面板语言切换后刷新无认证风险横幅与文件时间列，`common.timeout` / `common.networkError` 替代裸英文超时与网络错误文本
+
+**⚠️ 破坏性变更 / 行为变化**
+- 弹幕烧录默认关闭；开启后分段录像的转码/烧录由并行改为串行以满足烧录偏移累加；`--stop --pid` 早退不触发常规启动副作用，Web 模式不启动单实例控制服务
+- 版本号统一升至 `5.0.0`（`pyproject.toml` / `rust/Cargo.toml` / `uv.lock` / egg-info），`rust/Cargo.toml` 跟随主仓版本
+
+**📦 依赖变更**
+- 运行时依赖零增删，保持 17 条；烧录渲染层仅用标准库、烧录复用已有 ffmpeg、弹幕采集沿用自研 `websockets` 体系，未引入上游 `websocket-client`
+
+**🛠️ 仓库维护与文档**
+- `PKG-INFO` 内嵌 README 与 `README.md` 逐字节对齐；本轮 README 按 5.0.0 实际代码定点补齐 12 项配置键、弹幕烧录 / 快速重试 / 优雅退出说明、环境变量、API 路由与 i18n 键数，并修正门禁入口与 Docker 运行说明
+
+**🧪 测试与验证**
+- 新增 `tests/test_danmaku_subtitle.py` / `tests/test_danmaku_burn.py` / `tests/test_fast_retry.py` / `tests/test_shutdown_control.py` 与 `runtime_events` 2.1 用例；前端 4 个 `.mjs` 共 100 passed；定向门禁与 i18n 目录一致性校验通过。真机端到端烧录、快速重试在真实房间的轮询节奏与 PyInstaller 冻结包的 `--stop` 未执行，详见 [归档卷](docs/changelog/code-wiki-history-zh.md) 的未验证项
 
 ### v4.9.0 (2026-12-08 ~ 2027-01-01) — Rust 扩展三项下沉（Tars 解码 / SSRF aton / X-Bogus 字节运算，差分 1825 条）/ 平台链接识别改 DNS 标签边界准入并统一分派 / JS 引擎统一为 exejs（摘除 PyExecJS）/ 持续监控列表随直播间状态动态维护 / 快手 CDN 节点固定与 Docker IPv4 优先 / 抖音「暂无直播间」语义与 MP4 校验发布 / 审查整改（S/M 组与 L-01~L-06）/ 许可证升级 MITNC-1.1 与元数据单一事实源对账 / 全仓注释审计取消 13% 密度下限 / maturin 纳入 build extra 并加 CI 自证
 

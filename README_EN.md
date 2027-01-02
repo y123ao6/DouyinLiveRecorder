@@ -43,6 +43,9 @@ Upstream project: [ihmily/DouyinLiveRecorder](https://github.com/ihmily/DouyinLi
 | 📊 **Quality monitoring**       | Real-time detection of each room's actual quality, with automatic alerts on quality degradation                                       |
 | 💬 **Danmaku recording**        | Captures danmaku from Douyin / Douyu / Huya / Bilibili / TwitchTV, outputting SRT subtitles per segment, synced with video start/stop |
 | 👀 **Danmaku monitoring**       | Standalone real-time danmaku viewer (not persisted to disk); viewable in both GUI and Web panel                                       |
+| 🎞️ **Danmaku burn-in**          | Optionally renders danmaku to ASS and burns it into the video (output `<original>_弹幕.<ext>`, source kept), with scrolling/fixed modes, type whitelist, gift threshold and startup catch-up; CJK font aliases bundled in the Docker image |
+| ⚡ **Fast retry**               | Optional bounded post-recording fast-recheck window (4 config keys, per-room timing, disabled by default)                             |
+| 🛑 **Graceful shutdown**        | Single-instance localhost `127.0.0.1` token-authenticated control channel via `python main.py --stop --pid <PID>`; runtime events 2.1 emit `runtime_stopping` / `runtime_stopped` |
 | 🏷️ **Auto anchor-name update** | When an anchor renames, automatically syncs `URL_config.ini` and renames the recording directory and files                            |
 | 📱 **Message push**             | Supports DingTalk, WeChat, email, Telegram, Bark, NTFY, PushPlus, etc.                                                                |
 | 🐳 **Docker support**           | Supports Docker containerized deployment, ready to use out of the box                                                                 |
@@ -108,7 +111,7 @@ docker run -d -v ./config:/app/config -v ./downloads:/app/downloads -v ./logs:/a
 ```
 
 > Inside the container, FFmpeg and Node.js are provided by the image itself (installed via apt) — no need to mount the local `ffmpeg/`, `node/` directories;  
-> `config/`, `downloads/`, `logs/`, and `backup_config/` are persisted via volume mounts.  
+> `config/`, `downloads/`, `logs/`, and `backup_config/` are persisted via volume mounts. The container runs as the non-root `recorder` user, so when using the `docker run` command above with host bind mounts, make sure the host directories are owned by UID 1000 (or use compose's named volumes `dlr_downloads` / `dlr_logs` / `dlr_backup_config`).  
 > If you would rather not build locally, a prebuilt multi-architecture image (`linux/amd64` + `linux/arm64`) is published  
 > on GHCR — see the "Pull the prebuilt multi-arch image (GHCR)" subsection of the "🐋 Docker Deployment" chapter below.
 
@@ -183,7 +186,7 @@ DouyinLiveRecorder/
 ├── assets/app.ico              # application icon (GUI tray / Web favicon / packaged artifacts)
 ├── src/
 │   ├── entry & scheduling: __init__ · spider · stream · stream_select · scheduler · room · fast_retry · runtime_events
-│   ├── infrastructure: utils · logger · proxy · ttwid · http_config · async_http · sync_http
+│   ├── infrastructure: utils · logger · proxy · ttwid · http_config · async_http · sync_http · cdn_host_pin · cookie_cache · log_archive · startup_cleanup
 │   ├── config & installers: config_io · config_bool · config_read · node_install · ffmpeg_*
 │   ├── recording post-processing: ffmpeg_proc · video_postprocess · notify · recorder_status
 │   ├── Web: web_api · web_models · web_config · web_tray
@@ -191,9 +194,9 @@ DouyinLiveRecorder/
 │   ├── danmaku: base · collector · danmaku_monitor · srt_writer · ws_client · danmaku_burn · danmaku_subtitle · platforms/ · proto/
 │   └── javascript/             # 5 signing scripts
 ├── web/                        # index.html · app.js · motion.js · style.css
-├── i18n/                       # zh_CN po/mo (913 keys + header = 914 entries) · en_US.json · en_GB.json · zh_TW.yaml
+├── i18n/                       # zh_CN po/mo (961 keys + header = 962 entries) · en_US.json · en_GB.json · zh_TW.yaml
 ├── downloads/ · logs/ · backup_config/  # runtime output (git-ignored)
-├── scripts/                    # run_gates · check_* · compile_po · sync_metadata · smoke_test · sync_version
+├── scripts/                    # run_gates · check_* · compile_po · sync_metadata · smoke_test · sync_version · extract_i18n_strings · report_bundle_size · douyin_live_recorder_standalone
 ├── tests/                      # pytest cases + frontend/*.mjs
 ├── docs/                       # agent-reference · changelog · gui-redesign · rust-acceleration · worklog
 ├── main.py / gui.py / web.py   # CLI / GUI / Web entry points
@@ -258,6 +261,12 @@ language =
 最大同时录制数(0为不限制) = 0
 # Loop interval (seconds) — live-status check interval (default 60)
 循环时间(秒) = 60
+# Bounded fast recheck after a recording ends (disabled by default; keeps the legacy one-shot 30s recheck)
+# Effective only when enabled; bounds: interval 15~300, window 60~1800, cooldown 300~86400 seconds
+录制结束后快速检测(是/否) = false
+快速检测间隔(秒) = 30
+快速检测窗口(秒) = 300
+快速检测冷却(秒) = 900
 # Queue read URL time (seconds)
 排队读取网址时间(秒) = 0
 # Whether to show the loop countdown
@@ -307,6 +316,23 @@ mp4格式重新编码为h264 = 否
 弹幕分片时长(秒) = 1800
 # Danmaku recording platforms (comma-separated) — the 5 currently supported platforms
 弹幕录制平台(逗号分隔) = 斗鱼直播,B站直播,虎牙直播,抖音直播,TwitchTV
+# ---- Danmaku burn-in (output "<original>_弹幕.<ext>", source kept; segment re-encoding is heavy, off by default) ----
+# Display mode: 滚动 = right-to-left scrolling; 固定 = fixed at the top, rotated one by one
+弹幕显示方式(滚动/固定) = 滚动
+# Message types rendered into subtitles: chat=comment superChat=super chat gift=gift emoji=emoji
+弹幕字幕包含的消息类型(逗号分隔) = chat,superChat,gift,emoji
+# Minimum diamond value for gift messages; 0 = show all
+弹幕礼物最低钻石数 = 0
+# Maximum concurrent scrolling lines on screen
+弹幕最多同时显示行数 = 4
+# Scrolling mode = seconds for one danmaku to cross the screen; fixed mode = dwell time per message
+弹幕单条显示时长(秒) = 8
+# Danmaku font size (based on a 1080p frame); raise to 30~60 for portrait or 4K recordings
+弹幕字号(像素) = 40
+# Burn danmaku into the video after recording (only for non-audio recordings with danmaku recording enabled)
+录制完成后自动将弹幕烧录到视频(是/否) = false
+# Auto-catch-up for sessions left unburned (power loss / crash) on next startup; effective only when burn-in is enabled
+启动时自动补烧遗漏的弹幕(是/否) = true
 # Per-recording duration limit in seconds; 0 means unlimited
 单次录制时长上限(秒,0为不限制) = 0
 ```
@@ -525,6 +551,7 @@ https://www.douyin.com/user/MS4wLjABAAAA3kr2yA4aRD-sjf9cx8xkOH8Di3RjktpKcAvqIetp
 | `DOUYIN_SKIP_RUNTIME_CHECK` | Skips the Node.js runtime check and auto-install on `src` import, for tests / CI / static tooling |
 | `DLR_GUI_PARENT` | Marks the current process as the GUI parent (internal use, e.g. log archiving) |
 | `DLR_RUNTIME_SHA256` | Injects target runtime hashes by slot on the release path (JSON), taking priority over online values with a warning on conflict; for byte-exact reproduction |
+| `DLR_RUNTIME_PIN_SOURCE` | Online-source mode for runtime binaries in `build_exe.py`: `off` / `verify` / `adopt` (default `off`; the release workflow `build-release.yml` uses `adopt`) |
 
 ## 🎬 Usage
 
@@ -568,20 +595,24 @@ Features:
 - **Danmaku viewer**: reads the danmaku monitor hub snapshot and shows each room's danmaku events in real time
 - **Language switch**: top-bar language selector, instant four-language switching (writes back config and hot-switches in-process translations, no restart needed)
 
-Main API routes (all require a Token, except when auth is disabled):
+Main API routes (`/api/*` requires a Token except `/api/auth/status`, `/health` and `/api/login`; all are open when auth is disabled; `/favicon.ico` is public):
 
 | Route | Method | Function |
 | --- | --- | --- |
-| `/api/login` | POST | Password login, returns Token |
+| `/api/login`, `/api/logout` | POST | Password login returning a Token / logout revoking the current Token |
+| `/api/auth/status`, `/health` | GET | Auth status / liveness probe (both public; `/health` is not gated by `web_auth_enable`) |
 | `/api/status` | GET | Recording status (incl. actual quality) |
 | `/api/status/stream` | GET | Recording-status SSE stream |
+| `/api/recording/toggle` | POST | Globally start / stop recording |
 | `/api/rooms` | GET/POST/PUT/DELETE | Live-room CRUD |
 | `/api/rooms/toggle` | POST | Enable / disable a live room |
+| `/api/rooms/quality`, `/api/rooms/qualities` | PUT / GET+PUT | Set one room's quality / query and bulk-set room qualities |
 | `/api/config` | GET/PUT | Read / modify config |
 | `/api/language` | GET/PUT | Query / switch UI language |
 | `/api/files`, `/api/files/download` | GET | Recording file browse and download |
 | `/api/logs` | GET | Query the latest N log lines |
 | `/api/danmaku` | GET | Danmaku monitor snapshot |
+| `/api/icon`, `/favicon.ico` | POST / GET | Upload panel/tray icon / browser tab icon (public) |
 
 The Web mode shares the same recording engine and config file with CLI mode; CRUD of live-room addresses is auto hot-loaded by the recording main loop.
 
@@ -643,6 +674,29 @@ The danmaku features are controlled by two **mutually decoupled** toggles, which
 - **Monitor sidecar log**: danmaku monitor events are also written to `logs/danmaku_monitor.jsonl` (5MB rotation)
 - Douyin danmaku auto-fetches a visitor ttwid when the cookie is empty; Bilibili danmaku auto-fetches a real buvid (login cookie → spi endpoint → homepage Set-Cookie → random fallback)
 
+**Danmaku subtitles and burn-in** (upstream burn-in chain port, zero new dependencies):
+
+- When burn-in is enabled, the collector writes `<base>.danmaku.jsonl` alongside SRT output (one JSON object per line: `ts` / `type` / `user` / `content` / `offset`, with `offset` sharing the SRT monotonic start anchor); `src/danmaku_subtitle.py` renders jsonl to ASS (scrolling `\an7`+`\move` multi-lane or fixed top rotation, dedicated gift/emoji styles, default whitelist `chat,superChat,gift,emoji`), and `src/danmaku_burn.py` handles ffprobe probing / ASS slicing with time offsets / ffmpeg `ass=` burn-in
+- With `录制完成后自动将弹幕烧录到视频(是/否)` enabled, subtitles are re-laid out for the real frame size and burned into the video as `<original>_弹幕.<original ext>` (source kept, existing output skipped idempotently); segmented recordings are processed **serially** with cumulative segment durations because ffmpeg keyframe boundaries are imprecise, and burn-in runs in a dedicated daemon thread outside the transcode pool
+- `启动时自动补烧遗漏的弹幕(是/否)` (default `true`) scans for unfinished sessions on startup (only ASS files with mtime older than 600s; outputs already containing `_弹幕` are skipped) and takes effect only when burn-in is enabled
+- Display is controlled by 8 keys: `弹幕显示方式(滚动/固定)`, `弹幕字幕包含的消息类型(逗号分隔)`, `弹幕礼物最低钻石数`, `弹幕最多同时显示行数`, `弹幕单条显示时长(秒)`, `弹幕字号(像素)`, `录制完成后自动将弹幕烧录到视频(是/否)`, `启动时自动补烧遗漏的弹幕(是/否)`; active only for non-audio recordings with danmaku recording enabled
+- The Docker image bundles `fonts-wqy-microhei` and `docker/99-danmaku-font.conf` aliases (Microsoft YaHei / SimHei / Noto Sans CJK SC → WenQuanYi Micro Hei) so libass does not render blank squares for CJK glyphs
+
+### Bounded fast retry after recording
+
+An opt-in bounded fast recheck after a recording ends is controlled by 4 keys in `[录制设置]` (see "Basic config" above):
+
+| Config item | Default | Effect |
+| --- | --- | --- |
+| `录制结束后快速检测(是/否)` | false | Master switch; when disabled the legacy one-shot 30s recheck is kept |
+| `快速检测间隔(秒)` | 30 | Recheck interval inside the window (clamped to 15~300) |
+| `快速检测窗口(秒)` | 300 | How long accelerated rechecks last after a recording ends (clamped to 60~1800) |
+| `快速检测冷却(秒)` | 900 | Mandatory cooldown after the window to prevent repeated acceleration (clamped to 300~86400) |
+
+- Window state is kept per room URL in-process (`src/fast_retry.py`) and survives room-thread handoff back to the main loop; it uses a monotonic clock with clamped bounds and default fallback for invalid values
+- Opened only on "recording ended naturally / backend exited abnormally"; offline monitoring, disabled rooms, shutdown, stop and disk-limit paths never open it, and repeated endings do not extend the window; disabling the toggle cancels both the active window and cooldown
+- When enabled it replaces the legacy one-shot 30s recheck, while the `sum(error_window)>=5` +60s error backoff still takes priority; four-language i18n and `runtime_events` 2.1 cover this path
+
 ### Auto anchor-name update
 
 With `是否自动更新主播名(是/否)` enabled (default "yes"), whenever the latest anchor name is resolved each round and differs from the name recorded in `URL_config.ini`, the program automatically does two things:
@@ -673,11 +727,13 @@ Four translation catalogs are built in, probed at load time in the order `gettex
 - **Hot switching**: switchable via three paths — the GUI sidebar language selector, the Web panel top-bar language selector, or directly editing `config.ini`; the CLI main loop checks for config changes each round and reloads translations immediately, **no process restart needed** (the running ffmpeg subprocess is unaffected)
 - Translations no longer depend on the `LANG` / `LANGUAGE` environment variables (generally unset on Windows)
 - `zh_TW.yaml` requires `PyYAML`; if missing, only that language is lost, other formats are unaffected
+- `web/app.js` carries its own separate four-language panel catalogue (141 keys), independent of the backend `i18n/` catalogues (961 keys each)
 
 ### Stop recording
 
 - **Windows**: run `StopRecording.vbs` or press `Ctrl+C` in the terminal
 - **Linux/macOS**: press `Ctrl+C` in the terminal
+- **Single-instance graceful shutdown (Windows / Linux / macOS)**: `python main.py --stop --pid <PID>` (or `douyin-recorder --stop --pid <PID>`). The recorder atomically publishes a `127.0.0.1` control descriptor with a random token at `logs/runtime_control.<pid>.json`; the CLI compares the token in constant time and requests an orderly exit (without killing the process or triggering the banner / config read / log archiving / backup thread). External shutdown requests drain room threads and emit `runtime_stopping` / `runtime_stopped` (`src/runtime_events.py` protocol 2.1). Web mode does not start this control service
 - **Docker**: run `docker-compose stop`
 
 ### Notes
@@ -748,7 +804,8 @@ docker compose up -d
 # Web management panel mode (maps port 8000, access via browser at http://localhost:8000)
 docker compose --profile web up -d
 
-# GUI mode (requires an X11 display environment; run xhost +local: on the host first)
+# GUI mode (requires an X11 display environment; run xhost +local: on the host first,
+# and uncomment DISPLAY plus the /tmp/.X11-unix mount under the gui service in docker-compose.yaml)
 docker compose --profile gui up -d
 ```
 
@@ -791,7 +848,7 @@ ports:
 
 - **Multi-stage build**: the builder stage installs dependencies into a virtualenv; the runtime stage is a slim image
 - **Non-root user**: runs as the `recorder` user for improved security
-- **Health check**: automatically detects whether the `main.py` or `web.py` process is alive
+- **Health check**: automatically detects whether the `main.py` or `web.py` process is alive (overridden to `gui.py` in the GUI image)
 - **Resource limits**: defaults to 2 CPU / 2G memory (adjustable in docker-compose.yaml)
 - **Log rotation**: single file 50MB, up to 3 retained
 - **Built-in Node.js LTS (24 / 26 lines)**: for running JavaScript signature scripts; the image defaults to 24, `--build-arg NODE_MAJOR=26` switches to 26, and both NodeSource scripts are pinned by SHA256
@@ -858,7 +915,7 @@ pytest
 
 > **Five-tool quality gate**: this project uses `mypy` (src + tests) / `basedpyright` (local supplement) / `pytest` (0 warnings) / `ruff format --check` + `ruff check` / `ty check` jointly as a quality gate; all-green in CI is a prerequisite for merging. Pass counts and coverage follow the most recent gate output.
 
-> **One-shot gate entry point**: `python scripts/run_gates.py` runs every `--check` gate in the fixed order (non-zero exit if any fails); the coverage threshold is separately enforced by `python scripts/check_coverage.py`. Commands and tool versions follow [`AGENTS.md`](AGENTS.md) → "Formatting Commands".
+> **One-shot gate entry point**: `python scripts/run_gates.py` runs every `--check` gate in the fixed order and appends one full `pytest -q` pass to check the warnings summary (non-zero exit if any fails); the coverage threshold is separately enforced by `python scripts/check_coverage.py`. Gate commands require `PYTHONUTF8=1` (avoids silent skips under a GBK locale); commands and tool versions follow [`AGENTS.md`](AGENTS.md) → "Formatting Commands".
 
 > **Test note**: `tests/test_web_api.py`'s symlink-related cases (`TestListFiles::test_broken_symlink_skipped` / `test_symlink_outside_skipped`) auto-`pytest.skip` in environments where real symlinks cannot be created (Windows without Developer Mode, some sandboxes) — this is normal and does not indicate a code defect.
 
@@ -1013,6 +1070,34 @@ This project is open-sourced under the [MITNC-1.1 License](LICENSE). Stars and F
 
 ## ⏳ Changelog
 
+
+### v5.0.0 (2027-01-02) — Upstream danmaku burn-in chain port (ASS rendering / ffmpeg burn-in / jsonl / startup catch-up / Docker CJK fonts) / upstream DLR_4.0.7_e002 bounded fast retry and single-instance authenticated graceful shutdown (runtime events 2.1) / Web panel i18n maintenance and four catalogues synced to 961 keys / version and metadata aligned to 5.0.0
+
+> This release (v5.0.0, 2027-01-02) is a "danmaku burn-in + exit/retry control + i18n close-out" cycle: ① **Danmaku burn-in** — ported the upstream rendering and burn-in chain, added `<base>.danmaku.jsonl` on the collector side, `src/danmaku_subtitle.py` / `src/danmaku_burn.py` and 8 config keys, plus CJK fonts and fontconfig aliases in the Docker image; ② **Fast retry and graceful shutdown** — adapted upstream DLR_4.0.7_e002 with `src/fast_retry.py` (4 config keys, off by default) and root-level `shutdown_control.py` (`--stop --pid` localhost token-authenticated control), and bumped `src/runtime_events.py` to 2.1; ③ **i18n and maintenance** — wired 2 previously untranslated GUI-visible strings, corrected wrong-language and spelling issues in the English catalogues, unified the four catalogues at 961 keys, made `fmtTime` / timeout errors / `aria-label` locale-aware in the Web panel, and grew the embedded panel catalogues from 139 to 141 keys; ④ **Version alignment** — `pyproject.toml` / `rust/Cargo.toml` / `uv.lock` / egg-info all set to 5.0.0. **Zero runtime dependency changes (still 17 entries)**; full root-cause analysis and verification are in [CODE_WIKI_EN.md](CODE_WIKI_EN.md) and the [archive](docs/changelog/code-wiki-history-en.md).
+
+**✨ New Features / Improvements**
+- **Danmaku subtitles and burn-in**: `src/danmaku_subtitle.py` provides pure jsonl → SRT/ASS rendering (scrolling / fixed, dedicated gift/emoji styles, default whitelist `chat,superChat,gift,emoji`); `src/danmaku_burn.py` parameterises ffprobe probing / ASS slicing with offsets / ffmpeg `ass=` burn-in / serial segment offsets / startup catch-up; `src/collector.py` writes `<base>.danmaku.jsonl` (offset sharing the SRT monotonic anchor); output is `<original>_弹幕.<ext>` with the source preserved
+- **Bounded fast retry**: `src/fast_retry.py::FastRetryWindow` keeps a bounded per-URL window and cooldown across room-thread handoff (monotonic clock, clamped bounds, default fallback), adds 4 config keys, stays off by default preserving the legacy one-shot 30s recheck, and keeps the `sum(error_window)>=5` +60s error backoff at higher priority
+- **Single-instance graceful shutdown**: root-level `shutdown_control.py` atomically publishes a `127.0.0.1` descriptor with a random token at `logs/runtime_control.<pid>.json`; `python main.py --stop --pid <PID>` requests an orderly exit early (without banner / config read / log archiving / backup thread); `src/runtime_events.py` rises to 2.1 with `runtime_stopping` / `runtime_stopped` and exit reasons
+- **Docker CJK fonts**: the Dockerfile installs `fonts-wqy-microhei` plus fontconfig and adds `docker/99-danmaku-font.conf` aliases so libass does not draw blank squares for Chinese glyphs
+- **Four-language i18n and Web panel**: wired 2 previously unwired GUI-visible strings, corrected wrong-language and en_GB spelling entries; `web/app.js` formats `fmtTime` per locale, localises timeout/network errors and syncs `aria-label` on language switch; four backend catalogues at 961 keys each, `zh_CN.mo` 962 entries, embedded panel catalogues at 141 keys
+
+**🐛 Fixes**
+- Config encoding tolerance: `src/utils.py::read_text_auto` (utf-8-sig / utf-8 / gbk / gb18030 in order) is wired into three config read paths, so files saved as ANSI/GBK by Notepad no longer crash startup, and duplicate-key warnings use the same tolerant read
+- Web panel refreshes the unauthenticated-risk banner and file timestamp column on language switch; `common.timeout` / `common.networkError` replace bare English timeout and network error text
+
+**⚠️ Breaking Changes / Behavior Changes**
+- Danmaku burn-in is off by default; when enabled, segmented transcoding/burning becomes serial to accumulate burn-in offsets; `--stop --pid` early exit skips normal startup side effects, and Web mode does not start the single-instance control service
+- Version bumped to `5.0.0` across `pyproject.toml` / `rust/Cargo.toml` / `uv.lock` / egg-info, with `rust/Cargo.toml` following the main repo version
+
+**📦 Dependency Changes**
+- Zero runtime dependency additions or removals (still 17 entries); the rendering layer uses only the standard library, burn-in reuses the existing ffmpeg, and danmaku capture keeps the in-house `websockets` stack rather than upstream `websocket-client`
+
+**🛠️ Repo Maintenance & Docs**
+- PKG-INFO's embedded README is aligned byte-for-byte with `README.md`; this README update makes targeted corrections against the 5.0.0 code for 12 config keys, danmaku burn-in / fast retry / graceful shutdown docs, environment variables, API routes and i18n key counts, plus gate-entry and Docker run notes
+
+**🧪 Tests & Verification**
+- Added `tests/test_danmaku_subtitle.py` / `tests/test_danmaku_burn.py` / `tests/test_fast_retry.py` / `tests/test_shutdown_control.py` and `runtime_events` 2.1 cases; 100 passed across the 4 frontend `.mjs` suites; targeted gates and i18n catalogue consistency checks pass. Live end-to-end burn-in, fast-retry pacing in a real room and PyInstaller frozen-package `--stop` were not executed; see unverified items in the [archive](docs/changelog/code-wiki-history-en.md)
 
 ### v4.9.0 (2026-12-08 ~ 2027-01-01) — three Rust down-shifts (Tars decoding / SSRF aton / X-Bogus byte ops, 1825 differential cases) / live-link admission moved to DNS-label-boundary matching with unified dispatch / JS engine unified on exejs (PyExecJS removed) / monitoring list maintained dynamically with room state / Kuaishou CDN node pinning and Docker IPv4-first / Douyin "no live room" semantics and validated MP4 publishing / review remediation (S/M groups and L-01..L-06) / license upgraded to MITNC-1.1 with single-source metadata reconciliation / repo-wide comment audit drops the 13% density floor / maturin joins the build extra with CI self-proof
 
