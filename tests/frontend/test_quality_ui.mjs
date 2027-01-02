@@ -104,7 +104,7 @@ function attrsByIdFromHtml(html) {
         const idM = m[1].match(/\bid="([^"]+)"/);
         if (!idM) continue;
         const attrs = {};
-        for (const a of m[1].matchAll(/\b(data-i18n(?:-placeholder|-title)?)="([^"]*)"/g)) attrs[a[1]] = a[2];
+        for (const a of m[1].matchAll(/\b(data-i18n(?:-placeholder|-title|-aria-label)?)="([^"]*)"/g)) attrs[a[1]] = a[2];
         if (Object.keys(attrs).length) map.set(idM[1], attrs);
     }
     assert.ok(map.size >= 10, `未从 index.html 还原到足够的带 id 静态属性（${map.size}），解析已漂移`);
@@ -207,9 +207,9 @@ async function bootApp({ lang, routes, confirm = () => true, injectToken = true,
         querySelectorAll(sel) {
             if (sel === '.tab') return tabs;
             if (sel === '#config-container input') return configInputs();
-            // applyTranslations() 的三类静态扫描：按「已还原的静态属性」如实返回，
+            // applyTranslations() 的四类静态扫描：按「已还原的静态属性」如实返回，
             // M-17 的锁全靠这里与真实首屏 DOM 同源（返回空数组等于该函数从不执行）。
-            if (/^\[(data-i18n(?:-placeholder|-title)?)\]$/.test(sel)) {
+            if (/^\[(data-i18n(?:-placeholder|-title|-aria-label)?)\]$/.test(sel)) {
                 const attr = sel.slice(1, -1);
                 return [...elements.values()].filter(el => el.getAttribute(attr) !== null);
             }
@@ -836,7 +836,7 @@ test('M-17 前提自检：index.html 的动态容器不得带 data-i18n，静态
     for (const m of INDEX_HTML.matchAll(/<[a-zA-Z][\w-]*\b([^>]*)>/g)) {
         const idM = m[1].match(/\bid="([^"]+)"/);
         if (!idM || !rebuiltContainers.includes(idM[1])) continue;
-        for (const a of m[1].matchAll(/\b(data-i18n(?:-placeholder|-title)?)="([^"]*)"/g)) {
+        for (const a of m[1].matchAll(/\b(data-i18n(?:-placeholder|-title|-aria-label)?)="([^"]*)"/g)) {
             offenders.push(`#${idM[1]} 带 ${a[1]}="${a[2]}"`);
         }
     }
@@ -1061,9 +1061,9 @@ test('四语目录键集逐一相等（漏改任一处即红，MIN-10 的核心�
     }
 });
 
-test('index.html 的 data-i18n / -placeholder / -title 键全部命中四语目录', () => {
+test('index.html 的 data-i18n / -placeholder / -title / -aria-label 键全部命中四语目录', () => {
     const keys = new Set();
-    for (const m of INDEX_HTML.matchAll(/data-i18n(?:-placeholder|-title)?="([^"]+)"/g)) keys.add(m[1]);
+    for (const m of INDEX_HTML.matchAll(/data-i18n(?:-placeholder|-title|-aria-label)?="([^"]+)"/g)) keys.add(m[1]);
     assert.ok(keys.size >= 40, `未从 index.html 抓到足够的 data-i18n 键（${keys.size}），选择器可能已漂移`);
     for (const lang of FRONTEND_LANGS) {
         const missing = [...keys].filter(k => !Object.prototype.hasOwnProperty.call(I18N[lang], k));
@@ -1114,7 +1114,7 @@ test('同一模板的四语译文占位符集合一致（漏一个会渲染出 {
     }
 });
 
-test('index.html 不存在未入目录的硬编码中文（含 title/placeholder）', () => {
+test('index.html 不存在未入目录的硬编码中文（含 title/placeholder/aria-label）', () => {
     const catalogValues = new Set(Object.values(I18N.zh_CN).map(v => String(v).trim()));
     const visible = INDEX_HTML
         .replace(/<!--[\s\S]*?-->/g, '')
@@ -1125,9 +1125,17 @@ test('index.html 不存在未入目录的硬编码中文（含 title/placeholder
         const text = m[1].trim();
         if (text && hasCjk(text) && !catalogValues.has(text)) offenders.push('文本节点: ' + text);
     }
-    for (const m of INDEX_HTML.matchAll(/\s(?:title|placeholder)="([^"]+)"/g)) {
+    for (const m of INDEX_HTML.matchAll(/\s(?:title|placeholder|aria-label)="([^"]+)"/g)) {
         const text = m[1].trim();
         if (text && hasCjk(text) && !catalogValues.has(text)) offenders.push('属性值: ' + text);
     }
     assert.deepEqual(offenders, [], '存在切语言不会跟着变的硬编码文案');
+});
+
+test('静态无障碍名称（aria-label）随语言切换', async () => {
+    const ctx = await bootApp({ lang: 'en_US' });
+    assert.equal(ctx.elements.get('login-password').getAttribute('aria-label'), 'Access password');
+    assert.equal(ctx.elements.get('icon-import-btn').getAttribute('aria-label'), 'Import Icon');
+    assert.equal(ctx.elements.get('language-select').getAttribute('aria-label'), 'Language');
+    assert.equal(ctx.elements.get('theme-toggle').getAttribute('aria-label'), 'Toggle theme');
 });

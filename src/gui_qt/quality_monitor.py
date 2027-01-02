@@ -8,6 +8,8 @@ from __future__ import annotations
 import time
 from typing import Callable
 
+import i18n
+
 from .shared import quality_alert_expired, status_patterns
 
 # 超过 30s 未见心跳的录制标记为已停（直播已停但未输出「没有正在录制」行）。
@@ -64,7 +66,13 @@ class QualityMonitor:
                     # 数值时刻用于「告警是否已被后续轮次取代」的时间序比较；每轮录制启动只要
                     # 仍在降级就会重打本告警，故这里等价于续期，迟到的旧告警也清不掉新告警。
                     "alert_at": time.time(),
-                    "alert_message": f"设置 {set_zh}({set_code}) 实际 {actual_zh}({actual_code})",
+                    "alert_message": i18n.tr(
+                        "设置 {set_quality}({set_code}) 实际 {actual_quality}({actual_code})",
+                        set_quality=set_zh,
+                        set_code=set_code,
+                        actual_quality=actual_zh,
+                        actual_code=actual_code,
+                    ),
                     "recording": True,
                     "last_seen": time.time(),
                 }

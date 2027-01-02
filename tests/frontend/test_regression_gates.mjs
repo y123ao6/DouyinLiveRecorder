@@ -1011,7 +1011,7 @@ test('M-88①：downloadFile 必须带超时中止，后端挂起时请求不得
     await flushMicrotasks();
     assert.equal(call.init.signal.aborted, true, '超时后请求仍未中止（M-88① 的无限 pending 原状）');
     const toastText = ctx.elements.get('toast').textContent;
-    assert.match(toastText, /timeout/, `超时中止要给用户可读的失败原因，实际: ${toastText}`);
+    assert.match(toastText, /请求超时/, `超时中止要给用户可读的失败原因（当前语言文案），实际: ${toastText}`);
 });
 
 // —— M-88②：e.message 的兜底形态统一 ————————————————————————————

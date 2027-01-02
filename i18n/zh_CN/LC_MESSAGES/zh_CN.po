@@ -3,7 +3,7 @@
 # This file is distributed under the same license as the DouyinLiveRecorder package.
 #
 # DouyinLiveRecorder 简体中文翻译文件
-# 更新日期: 2026-11-07
+# 更新日期: 2027-01-02
 #
 # 维护说明：
 #   - 本文件是翻译源文本；gettext 运行时只读取同目录编译产物 zh_CN.mo。
@@ -24,7 +24,7 @@ msgstr ""
 "Project-Id-Version: DouyinLiveRecorder\n"
 "MIME-Version: 1.0\n"
 "POT-Creation-Date: 2024-10-20 00:00+0800\n"
-"PO-Revision-Date: 2026-11-07 10:51+0800\n"
+"PO-Revision-Date: 2027-01-02 13:30+0800\n"
 "Last-Translator: Hmily <ihmily@github>\n"
 "Language-Team: Chinese\n"
 "Content-Type: text/plain; charset=UTF-8\n"
@@ -3137,3 +3137,9 @@ msgstr "退出控制消息必须是 JSON 对象"
 
 msgid "退出控制消息无效或过长"
 msgstr "退出控制消息无效或过长"
+
+msgid "设置 {set_quality}({set_code}) 实际 {actual_quality}({actual_code})"
+msgstr "设置 {set_quality}({set_code}) 实际 {actual_quality}({actual_code})"
+
+msgid "未找到录制核心程序: {cli_exe}"
+msgstr "未找到录制核心程序: {cli_exe}"

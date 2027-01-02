@@ -1071,3 +1071,5 @@
 "请求录制器优雅退出": "請求錄製器優雅退出"
 "退出控制消息必须是 JSON 对象": "退出控制訊息必須是 JSON 物件"
 "退出控制消息无效或过长": "退出控制訊息無效或過長"
+'设置 {set_quality}({set_code}) 实际 {actual_quality}({actual_code})': '設定 {set_quality}({set_code}) 實際 {actual_quality}({actual_code})'
+'未找到录制核心程序: {cli_exe}': '未找到錄製核心程式: {cli_exe}'

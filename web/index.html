@@ -32,9 +32,9 @@
                  文件经 FileReader 读成 base64 后 POST /api/icon。刻意不放进配置页的表单区——
                  那张表由 loadConfig() 整体重建，塞进去会被下一次刷新冲掉。 -->
             <input type="file" id="icon-file-input" accept=".ico,image/x-icon" hidden>
-            <button id="icon-import-btn" data-i18n-title="icon.import" title="导入图标">🖼</button>
-            <select id="language-select" data-i18n-title="language.select" title="语言"></select>
-            <button id="theme-toggle" data-i18n-title="theme.toggle" title="切换主题">🌙</button>
+            <button id="icon-import-btn" data-i18n-title="icon.import" data-i18n-aria-label="icon.import" title="导入图标" aria-label="导入图标">🖼</button>
+            <select id="language-select" data-i18n-title="language.select" data-i18n-aria-label="language.select" title="语言" aria-label="语言"></select>
+            <button id="theme-toggle" data-i18n-title="theme.toggle" data-i18n-aria-label="theme.toggle" title="切换主题" aria-label="切换主题">🌙</button>
             <button id="logout-btn" class="hidden" data-i18n="logout">退出</button>
         </div>
     </header>
@@ -44,7 +44,7 @@
     <main id="login-view" class="view hidden">
         <div class="login-card">
             <h2 data-i18n="login.title">登录</h2>
-            <input type="password" id="login-password" data-i18n-placeholder="login.password" placeholder="访问密码" aria-label="访问密码">
+            <input type="password" id="login-password" data-i18n-placeholder="login.password" data-i18n-aria-label="login.password" placeholder="访问密码" aria-label="访问密码">
             <button id="login-submit" data-i18n="login.submit">登录</button>
             <div id="login-error" class="error-msg"></div>
         </div>

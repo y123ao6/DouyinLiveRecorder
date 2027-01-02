@@ -6611,3 +6611,19 @@ black 全仓 134 文件全绿、isort 全绿、`check_annotations` 全通过、`
 - **依赖**：零新增/零调整（快速重试与控制协议均为标准库；i18n 复用既有目录）。
 - **测试**：新增 `tests/test_fast_retry.py`（窗口边界/冷却/独立房间/关闭取消/配置夹取/单调钟/接线与跨交接复用）与 `tests/test_shutdown_control.py`（真实回环握手、错误 token 拒绝、跨安装目录隔离、陈旧/无效描述文件、CLI 退出码与 `--stop` 早退接线）；`tests/test_runtime_events.py` 版本断言 2.0→2.1 并新增退出原因映射、首个原因保留、事件去重与 `safe_exit` 生命周期事件用例。
 - **验证**：`scripts/run_gates.py` 12 条静态门禁全绿（ruff format/check、ty、mypy 本机/linux/win32、basedpyright、check_annotations、compile_po --check、check_version、check_runtime_pins、check_skill_agents_consistency、sync_metadata --check）；定向测试 106 passed（fast_retry + shutdown_control + runtime_events + i18n 5 文件）；全量 pytest 6795 passed / 16 skipped / 9 failed，9 条均为既有环境问题（8 条 `test_ci_retry_action` 需 bash 而本机为 Windows；1 条 `test_differential_rust_core` 因编译产物 `_dlr_core.pyd` 仍为 4.9.0 而 pyproject 为 5.0.0）；新模块定向覆盖率 fast_retry 98% / shutdown_control 89%；`python main.py --stop --pid 999999` 实测早退 rc=1、无 banner/无日志归档副作用。**未验证项**：真实运行中录制器（含 ffmpeg 录制）收到 `--stop`/信号后的完整端到端退出与 `runtime_stopping`/`runtime_stopped` 时序、快速重试在真实房间下播/重开后的实际轮询节奏；PyInstaller 冻结包的 `--stop` 与描述文件路径；Web 模式不启动控制服务为设计取舍，未做 Web 退出联调。需真实直播间与打包环境复验。
+
+## 2027-01-02 — i18n 四语目录同步：补齐 2 条未接 tr 的 GUI 可见文案并修正英译目录既有错值（v5.0.0 周期内）
+
+- **用户指令**：扫描全部源码与资源文件，提取面向最终用户的可见文本字符串，同步维护 `zh_CN.po` / `en_US.json` / `en_GB.json` / `zh_TW.yaml`；四者键集必须完全一致，保留已有译文，仅为新增条目补译、为源文已变更条目更新译文，并重编译 `zh_CN.mo`。
+- **扫描结论**：`scripts/extract_i18n_strings.py` 运行时提取 897 条、缺失 0；四语目录原已键集一致（各 959 条）。盲区（`print_colored` / 弹窗 / 推送正文 / Qt `setToolTip` / GUI 表格单元格与异常文案）复核后，发现 2 条未入目录的用户可见文案：`src/gui_qt/quality_monitor.py` 画质降级「说明」列（裸 f-string）与 `src/gui_qt/recorder.py` 录制核心缺失异常（经 `启动录制失败: {err}` 弹窗展示）。
+- **改动**：两条文案在产生点改走 `i18n.tr(...)` 常量模板；四语目录各新增 2 条（zh_CN 恒等、en_US/en_GB 英文、zh_TW 繁体），键集 959 → 961 且逐一相等；`zh_CN.po` 头部更新日期与 `PO-Revision-Date` 同步为 2027-01-02；`zh_CN.mo` 重编译为 962 条（含头部，138378 字节）。
+- **既有错值修正（更新）**：en_US / en_GB 各修正 15 条「英文源串却填了中文」的错语译文（恢复英文原文）、1 条换行转义损坏（`tail:/n{tail}` → `tail:\n{tail}`）；en_GB 另统一 7 条美式拼写为英式（Minimise / catalogue / artefact ×2 / normalised / finalisation / pre-serialise）。其余已有译文零改动。
+- **未改**：提取器报告的 62 条「目录有、运行时无」历史/兼容条目按「保留已有译文」与仓库既有口径保留；`web/app.js` 的四套内嵌面板目录、根 `index.html` 与 `StopRecording.vbs` 的自包含文案按既有架构边界不并入后端四语目录；`web_config.py` 的 `ValueError` 校验文案属内部异常面未纳入。
+- **验证**：`scripts/compile_po.py --check` OK；`gettext.GNUTranslations` 直载 961 条、头部 Language/Content-Type/Plural-Forms 完好、新键命中；四文件键集逐一相等（961）；占位符/换行转义/HTML 标签一致性 0 失配；`scripts/extract_i18n_strings.py` 缺失 0（运行时 899 条）；i18n + GUI 定向 pytest 167 passed；前端四语目录用例 36 passed；ruff format/check 对被改源文件通过。**DoD 第 2 步不适用**（不涉录制链路 / 选源 / ffmpeg 参数 / 平台解析）。
+
+## 2027-01-02 — Web 面板多语言维护（v5.0.0 周期内）
+
+- **范围**：`web/app.js` 四套内嵌面板目录、`web/index.html` 静态文案与前端用例；同步维护 `zh_CN` / `en_US` / `en_GB` / `zh_TW` 四套目录（键集 139 → 141）。
+- **补齐与修正**：① `fmtTime` 固定 `zh-CN` 改为按当前语言映射 `zh-CN` / `en-US` / `en-GB` / `zh-TW` 格式化；② `api()` 超时/网络异常不再抛裸英文 `timeout` / `String(e)`，新增 `common.timeout` 与 `common.networkError` 四语条目，`downloadFile` 超时同步本地化；③ 新增 `data-i18n-aria-label` 属性扫描与回填，`#login-password`、`#icon-import-btn`、`#language-select`、`#theme-toggle` 的 `aria-label` 随语言切换；④ 语言切换后刷新无认证风险横幅（`showAuthWarning` 支持就地更新已有节点）并在文件页已加载时按新语言重载时间列；⑤ en_US `rooms.qualityHint` 的 `recognised` 改为美式 `recognized`，zh_TW `recording.state.on` 的「運行中」改为「執行中」。
+- **测试**：`tests/frontend/test_quality_ui.mjs` 扩展 `-aria-label` 静态键/硬编码中文扫描并新增无障碍名称切换用例（36 → 37 passed）；`test_regression_gates.mjs` 的下载超时断言改为当前语言文案；四个 `.mjs` 全部通过（37 + 44 + 19 = 100），pytest 前端包装 7 passed。
+- **边界**：后端四语目录（`i18n/`）与 `web/app.js` 内嵌面板目录相互独立，面板点分键不并入后端目录；根 `index.html` / `StopRecording.vbs` 自包含文案不在本次范围。

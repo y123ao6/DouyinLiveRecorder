@@ -158,7 +158,7 @@ class RecorderController(QObject):
                 base_dir = os.path.dirname(base_dir)
             cli_exe = os.path.join(base_dir, cli_name)
             if not os.path.isfile(cli_exe):
-                raise FileNotFoundError(f"未找到录制核心程序: {cli_exe}")
+                raise FileNotFoundError(i18n.tr("未找到录制核心程序: {cli_exe}", cli_exe=cli_exe))
             return [cli_exe]
         main_py = os.path.join(self.script_dir, "main.py")
         exe = sys.executable

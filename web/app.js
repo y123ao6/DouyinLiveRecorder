@@ -167,6 +167,9 @@
     // qualityBuiltin 为引擎支持的全部内置档位（渲染「添加画质」候选项）。
     var qualityOptions = [];
     var qualityBuiltin = [];
+    // 文件页当前路径与是否已加载过：语言切换后据此用当前语言重绘时间列（未打开过则不请求）
+    var currentFilesPath = '';
+    var filesLoaded = false;
 
     // ===== API 接口契约速查（路径/方法/关键参数/返回）=====
     // 所有请求经 api() 自动带 Bearer Token；401 统一清 Token 并跳登录；非 2xx 抛错由调用方 catch。
@@ -258,8 +261,9 @@
             // 定时器，轮询链会永久冻结在 await resp.text()。
             text = await resp.text();
         } catch (e) {
-            // 超时与网络失败统一为可识别的错误，交给调用方决定退避
-            throw new Error(e && e.name === 'AbortError' ? 'timeout' : String(e));
+            // 超时与网络失败统一为可识别的错误，交给调用方决定退避；文案走当前语言，
+            // 不让浏览器英文原文（Failed to fetch / timeout）直接漏进非英文界面。
+            throw new Error(e && e.name === 'AbortError' ? t('common.timeout') : t('common.networkError'));
         } finally {
             if (timer) clearTimeout(timer);
         }
@@ -309,11 +313,13 @@
     }
 
     // 5. fmtTime（ts 为秒级 unix 时间戳）
+    // 时间格式随界面语言切换：固定 'zh-CN' 会让英文界面仍按中文日期顺序显示。
+    var LOCALE_BY_LANG = { zh_CN: 'zh-CN', en_US: 'en-US', en_GB: 'en-GB', zh_TW: 'zh-TW' };
     function fmtTime(ts) {
         var n = Number(ts);
         if (isNaN(n)) return '';
         var d = new Date(n * 1000);
-        return d.toLocaleString('zh-CN', { hour12: false });
+        return d.toLocaleString(LOCALE_BY_LANG[currentLang] || 'zh-CN', { hour12: false });
     }
 
     // 6. esc HTML 转义：所有外部可控文本进 innerHTML 前必须过这里。& < > 防标签/实体注入，两个引号防
@@ -402,7 +408,8 @@
             // common.cancel —— #reauth-modal 口令窗的取消按钮；四套目录同键同步添加，
             // 键集相等由 tests/frontend/test_quality_ui.mjs 的 MIN-10 段机检。
             'common.yes': '是', 'common.no': '否', 'common.cancel': '取消', 'common.unauthorized': '未授权',
-            'common.requestFailed': '请求失败',
+            'common.requestFailed': '请求失败', 'common.timeout': '请求超时',
+            'common.networkError': '网络错误，请检查网络连接',
             'toast.enabled': '已启用', 'toast.disabled': '已禁用', 'toast.opFailed': '操作失败: ',
             'toast.deleted': '已删除', 'toast.deleteFailed': '删除失败: ', 'toast.added': '已添加',
             'toast.addFailed': '添加失败: ', 'toast.urlRequired': '请输入直播间地址',
@@ -460,7 +467,7 @@
             'rooms.empty': 'No rooms', 'rooms.delete': 'Delete', 'rooms.enter': 'Open', 'rooms.download': 'Download',
             'rooms.deleteConfirm': 'Delete this room?',
             'rooms.manageQuality': 'Quality options', 'rooms.addQuality': 'Add quality',
-            'rooms.qualityHint': 'Quality options are stored in config.ini and shared with the desktop quality switcher; only built-in tiers can be selected (custom names are not recognised by the recording engine)',
+            'rooms.qualityHint': 'Quality options are stored in config.ini and shared with the desktop quality switcher; only built-in tiers can be selected (custom names are not recognized by the recording engine)',
             'rooms.qualityEmpty': 'All added', 'rooms.qualityAddBtn': 'Add',
             'toast.qualityAdded': 'Quality option added', 'toast.qualityRemoved': 'Quality option removed',
             'toast.qualitySaveFailed': 'Failed to save quality options: ', 'toast.qualityLoadFailed': 'Failed to load quality options: ',
@@ -483,7 +490,8 @@
             'config.authChangeReauth': 'Re-enter the current Web password (required to change authentication settings; leave blank or cancel to discard this change):',
             'files.title': 'Recordings', 'files.root': 'Root', 'files.emptyDir': 'Empty folder',
             'common.yes': 'Yes', 'common.no': 'No', 'common.cancel': 'Cancel', 'common.unauthorized': 'Unauthorized',
-            'common.requestFailed': 'Request failed',
+            'common.requestFailed': 'Request failed', 'common.timeout': 'Request timed out',
+            'common.networkError': 'Network error; check your connection',
             'toast.enabled': 'Enabled', 'toast.disabled': 'Disabled', 'toast.opFailed': 'Operation failed: ',
             'toast.deleted': 'Deleted', 'toast.deleteFailed': 'Delete failed: ', 'toast.added': 'Added',
             'toast.addFailed': 'Add failed: ', 'toast.urlRequired': 'Please enter a live room URL',
@@ -563,7 +571,8 @@
             'config.authChangeReauth': 'Re-enter the current Web password (required to change authentication settings; leave blank or cancel to discard this change):',
             'files.title': 'Recordings', 'files.root': 'Root', 'files.emptyDir': 'Empty folder',
             'common.yes': 'Yes', 'common.no': 'No', 'common.cancel': 'Cancel', 'common.unauthorized': 'Unauthorised',
-            'common.requestFailed': 'Request failed',
+            'common.requestFailed': 'Request failed', 'common.timeout': 'Request timed out',
+            'common.networkError': 'Network error; check your connection',
             'toast.enabled': 'Enabled', 'toast.disabled': 'Disabled', 'toast.opFailed': 'Operation failed: ',
             'toast.deleted': 'Deleted', 'toast.deleteFailed': 'Delete failed: ', 'toast.added': 'Added',
             'toast.addFailed': 'Add failed: ', 'toast.urlRequired': 'Please enter a live room URL',
@@ -596,7 +605,7 @@
             'dashboard.monitoring': '監測中', 'dashboard.recording': '錄製中',
             'dashboard.errors': '錯誤數(累計/近期)', 'dashboard.disk': '磁碟剩餘(GB)',
             'dashboard.recordingNow': '正在錄製', 'dashboard.logs': '即時日誌',
-            'recording.state.on': '錄製運行中', 'recording.state.off': '錄製已停止',
+            'recording.state.on': '錄製執行中', 'recording.state.off': '錄製已停止',
             'recording.state.probeFailed': '狀態取證失敗',
             'recording.start': '開始錄製', 'recording.stop': '停止錄製',
             'toast.recordingStarted': '錄製已開始', 'toast.recordingStopped': '錄製已停止',
@@ -643,7 +652,8 @@
             'config.authChangeReauth': '請複驗目前 Web 口令（修改認證設定需要；留空或取消即放棄本次變更）:',
             'files.title': '錄製檔案', 'files.root': '根目錄', 'files.emptyDir': '空資料夾',
             'common.yes': '是', 'common.no': '否', 'common.cancel': '取消', 'common.unauthorized': '未授權',
-            'common.requestFailed': '請求失敗',
+            'common.requestFailed': '請求失敗', 'common.timeout': '請求逾時',
+            'common.networkError': '網路錯誤，請檢查網路連線',
             'toast.enabled': '已啟用', 'toast.disabled': '已停用', 'toast.opFailed': '操作失敗: ',
             'toast.deleted': '已刪除', 'toast.deleteFailed': '刪除失敗: ', 'toast.added': '已新增',
             'toast.addFailed': '新增失敗: ', 'toast.urlRequired': '請輸入直播間位址',
@@ -675,7 +685,8 @@
     }
 
     // 应用静态文案：data-i18n → textContent；data-i18n-placeholder → placeholder；
-    // data-i18n-title → title 悬浮提示（用独立属性而非 data-i18n，避免覆写 #theme-toggle 的 🌙/☀️ 文本）。
+    // data-i18n-title → title 悬浮提示；data-i18n-aria-label → 无障碍名称（用独立属性而非
+    // data-i18n，避免覆写 #theme-toggle 的 🌙/☀️ 文本）。
     function applyTranslations() {
         var nodes = document.querySelectorAll('[data-i18n]');
         for (var i = 0; i < nodes.length; i++) {
@@ -689,19 +700,26 @@
         for (var k = 0; k < titleNodes.length; k++) {
             titleNodes[k].setAttribute('title', t(titleNodes[k].getAttribute('data-i18n-title')));
         }
+        var ariaNodes = document.querySelectorAll('[data-i18n-aria-label]');
+        for (var m = 0; m < ariaNodes.length; m++) {
+            ariaNodes[m].setAttribute('aria-label', t(ariaNodes[m].getAttribute('data-i18n-aria-label')));
+        }
         document.documentElement.setAttribute('lang', currentLang.replace('_', '-'));
     }
 
-    // 语言切换后刷新非静态节点上的动态 t() 文案（画质选项/配置提示/房间表/弹幕流）。
+    // 语言切换后刷新非静态节点上的动态 t() 文案（画质选项/配置提示/房间表/弹幕流/文件时间/认证横幅）。
     // 配置容器本身不能被 applyTranslations 重刷（会清掉未保存输入），但其叶子提示节点带
     // data-i18n，会随静态扫描一起更新；这里只重绘由脚本拼装的动态区域。
     function refreshDynamicTranslations() {
         updateSslPlatformHint();
         renderQualityOptions();
+        refreshAuthWarning();
         var roomsView = $('rooms-view');
         if (roomsView && !roomsView.classList.contains('hidden')) loadRooms();
         var dmView = $('danmaku-view');
         if (dmView && !dmView.classList.contains('hidden')) dmRenderStream();
+        // 文件页时间列按当前语言格式化：只在用户打开过文件页后重拉，避免未访问就多发请求
+        if (filesLoaded) loadFiles(currentFilesPath);
     }
 
     // 初始化语言选择器：读后端当前语言（失败回退本地偏好 safeGetItem，sessionStorage 优先），渲染选项
@@ -1888,12 +1906,14 @@
     // 面包屑停在 A 而表格是 B 更糟）。代次判据同 loadRooms（机制见状态区 roomsChain 处）。
     async function loadFiles(path) {
         path = path || '';
+        currentFilesPath = path;
         var myGen = filesChain.halt();
         var tbody = $('files-tbody');
         var crumb = $('file-breadcrumb');
         try {
             var items = await api('/api/files?path=' + encodeURIComponent(path));
             if (!filesChain.isCurrent(myGen)) return;
+            filesLoaded = true;
             // 面包屑：根目录 + 逐级路径
             var crumbHtml = '';
             crumbHtml += '<a data-path="">' + esc(t('files.root')) + '</a>';
@@ -1986,8 +2006,8 @@
                 // 响应头阶段之后出的错（blob 读取、DOM 触发下载）都已不该再有定时器，兜底判空
                 if (timer) clearTimeout(timer);
                 // 超时中止的 Error 名是 AbortError、message 由浏览器给出，对用户没有信息量，
-                // 统一成与 api() 同口径的 'timeout' 信号（M-88②：message 为空时不得显示 undefined）。
-                var detail = e && e.name === 'AbortError' ? 'timeout' : (e && e.message || '');
+                // 统一成与 api() 同口径的当前语言超时文案（M-88②：message 为空时不得显示 undefined）。
+                var detail = e && e.name === 'AbortError' ? t('common.timeout') : (e && e.message || '');
                 toast(t('toast.downloadFailed') + detail, 'error');
             });
     };
@@ -2246,7 +2266,12 @@
     // F-09：在顶栏下方插入风险横幅（仅无认证时出现，随登录页一起隐去）。textContent 赋值 + 固定位置插入，
     // 不引入 XSS 面，也不影响既有事件委托。
     function showAuthWarning(text) {
-        if (document.getElementById('auth-warning-banner')) return;
+        var existing = document.getElementById('auth-warning-banner');
+        if (existing) {
+            // 语言热切换后刷新已有横幅文案（后端 /api/auth/status 的 warning 已按当前语言生成）
+            existing.textContent = text || '';
+            return;
+        }
         var topbar = document.querySelector('.topbar');
         if (!topbar || !topbar.parentNode) return;
         var bar = document.createElement('div');
