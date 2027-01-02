@@ -127,7 +127,6 @@ def _default_ssl_context(url: str) -> Optional[ssl.SSLContext]:
 # 保持既有打桩用例的行为不变。形参用 object 注解：本函数只经 getattr 取 state，而
 # websockets 的协议对象类型在 13→14 迁移过（WebSocketClientProtocol → ClientConnection），
 # 按 object 取值可兼容新旧版本与测试桩，不依赖具体类型是否导出。
-# [历史注] 原注写「不同版本下是否导出并不一致」已被证伪：14+ 顶层别名仍在但弃用。
 def _conn_is_open(ws: object) -> bool:
     state = getattr(ws, "state", None)
     if state is None:

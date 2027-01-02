@@ -61,8 +61,8 @@ FENCE_LANG = "```bash"
 # 避免将来给命令加公共参数（如 --extend-exclude）时判定失效。
 # ruff 的写盘面只在 `ruff format` 子命令：`ruff check` 默认只读（--fix 才写，门禁不带），
 # 故守卫键写成 "ruff format" 两词形态；`ruff format --check` 才安全。
-# [历史注] 原 black/isort 守卫：black 只认 --check、isort 只认 --check-only（无 --check，
-# 首版误用致自身被拦 rc=2）；2026-12-06 迁 ruff 后两者已不在门禁，保留本注防止回退误判。
+# [历史注] 2026-12-06 迁 ruff 后，原 black/isort 守卫（--check / --check-only）已退役；
+# 保留本注防止回退到旧格式化器时误判。
 WRITE_GUARD: dict[str, tuple[str, ...]] = {
     "ruff format": ("--check",),
 }

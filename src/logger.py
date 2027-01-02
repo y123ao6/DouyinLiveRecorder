@@ -315,8 +315,8 @@ try:
     _cfg_parser = configparser.RawConfigParser()
     _files_read = _cfg_parser.read(f"{script_path}/config/config.ini", encoding="utf-8-sig")
     # 取值口径与 main.py 统一（parse_config_bool：是/否、true/false、1/0、yes/no、on/off，
-    # 大小写不敏感）。[历史注] 原实现是 `!= "否"`，false / 0 / no 会被判成「开启」，与 main.py
-    # 的字典查表语义相反；空值与无法识别的值仍按 True（保留「仅显式否才关闭」的兼容行为）。
+    # 大小写不敏感）；空值与无法识别的值仍按 True（仅显式否才关闭）。
+    # [历史注] 原 `!= "否"` 会把 false / 0 / no 判成开启，与 main.py 字典查表语义相反。
     _log_to_file = parse_config_bool(_cfg_parser.get("录制设置", "是否启用日志文件(是/否)"), True)
 except configparser.NoSectionError, configparser.NoOptionError:
     # 配置项缺失时保持默认启用（向后兼容）

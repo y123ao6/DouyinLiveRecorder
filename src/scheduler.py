@@ -139,7 +139,6 @@ class PlatformBreaker:
         self._fail_rate = min(1.0, max(0.0, float(fail_rate)))
         self._cooldown = max(0.0, float(cooldown))
         # min_samples 必须钳在 1..window：窗口是「能收集多少样本」的硬上界，阈值超过它熔断器永不开。
-        # [历史注] 旧实现只有下界，坏 host 会拿满流量且永不自愈。
         self._min_samples = max(1, min(int(min_samples), self._window_size))
         self._lock = Lock()
         self._samples: deque[int] = deque(maxlen=self._window_size)
@@ -190,7 +189,6 @@ class PlatformBreaker:
                 # 让健康 host 白白退避整个冷却期。
                 # 计数一律读增量维护的 _fail_count，不得改回 sum(self._samples)
                 # （AGENTS「熔断计数必须增量」：整窗求和在 _lock 内是 O(window)，80+ 任务并发上报放大锁持有时间）。
-                # [历史注] 旧判据无此条，fail_rate 填 0 时健康窗口同样熔断。
                 if (
                     self._fail_count > 0
                     and len(self._samples) >= self._min_samples

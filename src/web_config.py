@@ -161,8 +161,7 @@ def parse_url_config(file_path: str | Path) -> list[dict[str, str | bool]]:
                     url = parts[1].strip()
             elif _is_url(parts[0]):
                 # 3 段以上且首段就是网址 → **未写画质**，第二段起全是主播名。与 main.py 主循环行解析逐字同规则。
-                # [历史注] 旧实现无条件按「画质,URL,名称」定序：含逗号的主播名被拆成假房间 URL，
-                # 面板渲染出不存在的房间、真行既改不了也删不掉。
+                # [历史注] 原无条件按「画质,URL,名称」定序，含逗号的主播名会被拆成假房间 URL。
                 url = parts[0].strip()
                 name = "，".join(p.strip() for p in parts[1:])
             else:
@@ -1038,8 +1037,7 @@ def _origin_authority(origin: str) -> tuple[str, int, bool] | None:
     if default_port is None:
         return None
     # Origin 的序列化恒为 scheme://host[:port]，**从不含 path/query**（斜杠之后什么都没有）。
-    # [历史注] 旧写法 `rest.split("/", 1)[0]` 会把 "http://127.0.0.1:8000/任意尾巴" 也当成合法
-    # 主机而接受——按不认识的形态一律拒绝处理。
+    # [历史注] 原 `rest.split("/", 1)[0]` 会把 "http://127.0.0.1:8000/任意尾巴" 当合法主机；现一律拒绝。
     authority, slash, tail = rest.partition("/")
     if slash or tail or not authority:
         return None
@@ -1199,7 +1197,6 @@ def read_config_safe(config_file: str | Path) -> dict[str, dict[str, str]]:
     # 写入口是谁（判「写入口」一律 grep 调用点，别信注释）：PUT /api/config 走的是**本模块**的
     # update_config_line（行级替换，保留注释/节序/行内注释）+ _atomic_write_text；
     # utils.update_config 只在录制引擎侧的热加载写回里出现。
-    # [历史注] 旧陈述「写入仍用 utils.update_config」已证伪，曾据此漏看本模块自己的写入面。
     parser = _tolerant_config_parser()
     _ = parser.read(config_file, encoding=TEXT_ENCODING)
     result: dict[str, dict[str, str]] = {}

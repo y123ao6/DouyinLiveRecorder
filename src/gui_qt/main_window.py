@@ -612,11 +612,7 @@ class MainWindow(QMainWindow):
             self._queue_log(i18n.tr("语言已切换，但配置写回失败: {err}", err=e), "warn")
 
     def _apply_language_preference(self) -> None:
-        # [历史注] 本方法原注释声称「启动期与运行期两条路径都走同一个 retranslate_all()」——
-        # 2026-10-21 M-78 复核证伪：旧实现从未在这里调用它，retranslate_all 全仓唯一调用点
-        # 在 on_language_change。set_text() 是「建时查表 + 登记重译」两段式，而 _build_ui()
-        # 跑在任何语言切换之前（建时查的还是导入默认语言的表），所以配置语言非 zh_CN 的用户
-        # 启动后静态标签一直是中文，直到手动切一次语言下拉才被「顺带」修好。
+        # [历史注 M-78] 启动期同样经下方 retranslate_all() 回填，与运行期同走重译入口。
         raw = self._read_config_value("language")
         effective = i18n.set_language(i18n.resolve_language(raw))
         index = self.language_combo.findData(effective)

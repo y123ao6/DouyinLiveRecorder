@@ -136,7 +136,6 @@ async def _read_json_body(request: Request) -> object:
     # 适配器才会调用，GET/无 body 端点不会走到这里。
     # 上限在无 Content-Length 时同样成立：request.json() 会把无上限的 chunked 流整体物化进内存，
     # 故用 request.stream() 逐块计量；超限沿用预检同一 413 出口与「请求体过大」msgid，不新增目录键。
-    # [历史注] 旧注释称「Content-Length 缺失时不拦、由 Starlette 流式读取兜底」，已被证伪。
     content_length = request.headers.get("content-length", "")
     if content_length.isdigit() and int(content_length) > _JSON_BODY_MAX_BYTES:
         raise HTTPException(status_code=413, detail=i18n_module.tr("请求体过大"))
@@ -1017,8 +1016,7 @@ def create_app(
     @_route(app, ["PUT"], "/api/rooms")
     def update_room(req: RoomUpdate) -> dict[str, object]:
         # 校验已下沉进 format_url_line（唯一写入口），这里再显式调用一次，使顺序与其它写端点
-        # 一致，并让 ValueError 统一转 422。[历史注] 本端点曾**完全不做**房间校验（POST 与
-        # PUT/quality 都做），成为绕过 SSRF/任意 scheme/画质白名单的第二条写入口。
+        # 一致，并让 ValueError 统一转 422。[历史注] 本端点曾不做房间校验，是绕过 SSRF/画质白名单的第二写入口。
         old_url = normalize_url(req.old_url)
         try:
             validate_room_target(req.url, req.quality, req.name)

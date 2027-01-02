@@ -73,7 +73,7 @@ APP_ICON_PATH: Path = PROJECT_ROOT / "assets" / "app.ico"
 BLOAT_EXCLUDES: tuple[str, ...] = (
     # pydantic v1 兼容层的 mypy 插件：pydantic/v1/mypy.py 顶层 `from mypy.errorcodes import ErrorCode`
     # 会把整个 mypy 包（0.71MB / 69 个文件）拖进产物，是基线里唯一一处「开发工具链泄漏」。
-    # [历史注] pydantic 已随 Web 后端阶段2 移出依赖树与 import 面（本地 venv 仍有残留），本条为纯防御。
+    # [历史注] pydantic 已移出依赖树，本条为纯防御。
     "pydantic.v1.mypy",
     # Pillow 插件：PIL 已不在依赖树里（随遗留 pystray 托盘退役摘除，托盘图标改由 QPainter 现画），本组条目为纯
     # 防御——构建 venv 里 Pillow 仍装着，一旦被重新拉进依赖图，这几个插件就是最大的一块死重量。容错依据：
@@ -1845,8 +1845,7 @@ def _extract_tar_safely(archive: Path, dest: Path, mode: str) -> None:
 # （CI / --require-pinned）缺钉定即在下载前终止。
 # slot 为**必填关键字参数**：三平台的 ffmpeg 临时文件名都是 _ffmpeg_temp.zip / _ffmpeg_temp.tar.xz，
 # 靠 dest.name 兜底查表既分不出平台、也永远命中不了按槽位分列的钉定表。
-# [历史注] 原默认值 slot="" 曾让 macOS/Linux 分支漏传而静默降级（本地退化成无校验下载）；
-# 去掉默认值后同类遗漏变成 TypeError + mypy 报错。
+# [历史注] 原默认 slot="" 会静默降级；现必填后遗漏即 TypeError + mypy 报错。
 def _download_file(url: str, dest: Path, desc: str, *, slot: str) -> None:
     # 先解析钉定值再决定是否下载：fail-closed 的意义包含「不要在未校验的 300MB 上浪费带宽」
     pins = _pinned_slots()
@@ -2543,7 +2542,7 @@ def make_zip(version: str, suffix: str = "") -> Path:
     # `.zip` 必须与其余段拼进同一个 f-string，**不得**改用 Path.with_suffix(".zip")：版本号本身
     # 带点（如 4.3.0），with_suffix 把最后一个点之后的全部内容当旧扩展名整段丢弃——实测 DouyinLiveRecorder-v4.3.0-
     # windows-amd64-lite → DouyinLiveRecorder-v4.3.zip，lite 与 full 落到同一路径、full 静默覆盖 lite（平台/
-    # 架构标识也一起没了）。[历史注] CI 实红即此形态：build-release.yml 的 lite/full 校验与 dist/*-lite.zip 上传通配双双落空。
+    # 架构标识也一起没了）。
     zip_path = DIST_DIR / f"{APP_NAME}-v{version}-{os_tag}-{arch}{suffix}.zip"
     # version / suffix 一旦含路径分隔符，f-string 拼出的就不再是**单个文件名**而是子路径，
     # 成品会落到 DIST_DIR 之外（Windows 下 pathlib 把 `\` 当分隔符，实测 `make_zip("4.3.0\p1")`

@@ -671,7 +671,6 @@ class ResizableSemaphore:
     # 许可数(只由 acquire/release 改)。**不得合并成单一字段**：一旦共用，该字段实际表示
     # 「剩余可用许可」而类注释与调用方都按「容量」理解它，于是任何「按目标容量绝对赋值」
     # 的重算(以及 release 与 acquire 不配对)都会把可用数补满 → 并发上限实质失控。
-    # [历史注] 2026-09-20 修 src 侧该缺陷时副本未跟，2026-09-21 同步回灌。
     # 与 src 侧的行为等价性已实测一致：满员后第 4 次 acquire 失败；持有 3 个时
     # set_value(3→10) 只新增 7 个可用；超额 release 后 value 恒 <= capacity；set_value(0) 为暂停态。
     # 语义：set_value 增大唤醒相应数量等待者；减小仅降低上限、不强行回收已持有槽位；
@@ -782,7 +781,6 @@ class PlatformBreaker:
         # deque(maxlen) + 增量计数：满员时 append 自行挤出最旧样本，扣掉它的贡献即 O(1)，
         # 与 src::_push_sample 逐行同实现。禁止退回 sum(samples) 全量重算，也禁止退回
         # 「list + 满员 pop(0)」——那是**持锁下**每条样本多一次 O(n) 元素搬移(窗口 40)。
-        # [历史注] pop(0) 形态于 2026-09-23 该回灌时消除。
         self._samples: deque[int] = deque(maxlen=self._window)
         self._fail_count = 0
         self._state = "closed"
@@ -1427,7 +1425,6 @@ def _throttle_probe(url: str) -> None:
     # 计时一律 time.monotonic()：墙上时钟会被 NTP 校时/手动改表/虚拟机漂移而**向前跳变**，
     # 此时 gap-(now-last) 算出巨大的 wait，把探针线程冻结数十秒甚至更久(表现为「某房间
     # 突然长时间不检测」且无任何日志)；向后回拨则让节流静默失效。
-    # [历史注] 2026-09-12 审查前用 time.time()。
     host = host_of(url)
     wait = 0.0
     with _throttle_lock:
@@ -2036,9 +2033,7 @@ _ACTIVE_FFMPEG_LOCK = threading.Lock()
 # 单进程三级终止的总预算（秒）：「写 q 后等优雅退出 → terminate 后等 → kill 后等」三段按剩余时间分摊，
 # 见 _stage_budget。取值 10s 而非主线的 30s：主线 _terminate_ffmpeg_process 由后台清理线程**一次一个**
 # 地处理进程，本副本却在 Ctrl+C / 停止流程里**串行**处理全部在录进程，30s × N 会把退出挂死。
-# [历史注] 旧形态只有一个 _TERMINATE_GRACE_SECONDS = 3.0，且只挂在 terminate() 之后、q 之后不留等待
-# 窗口（Windows 下 terminate() 即 TerminateProcess 硬杀，那 3 秒对「读 q 并收尾」毫无作用，
-# 优雅退出那一级因此从未生效，停止录制后的 mp4/mov 一律缺 moov）。
+# [历史注] 原 _TERMINATE_GRACE_SECONDS = 3.0，仅在 terminate() 后留 3 秒、q 后无等待窗口，mp4/mov 因此缺 moov。
 _TERMINATE_BUDGET_SECONDS = 10.0
 # 单段等待的最小秒数：proc.wait(0) 会立即抛 TimeoutExpired，等于整段跳过优雅退出——正在写的
 # mp4/mov 因此丢 moov。与 src/ffmpeg_proc.py::_MIN_STAGE_WAIT_SECONDS 同值（物理孪生，改一侧须同步）。

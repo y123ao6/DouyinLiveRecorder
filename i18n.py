@@ -268,9 +268,7 @@ def _load_translations(locale_dir: str | Path, lang: str) -> dict[str, str] | No
 
 
 # 加载目录一律走 _load_translations / _build_translator（唯一的翻译函数构建入口），不保留兼容壳：
-# [历史注] init_gettext 已删除——返回值绑死传入的 locale_name、不随 set_language() 重读 _tr
-# （切换后静默退回旧语言），且 gettext.bindtextdomain/textdomain 是进程级全局副作用，
-# 会经 gui.py 的 env 传染整个录制子进程树。
+# [历史注] init_gettext 已删除：不随 set_language() 重读 _tr，且有进程级 textdomain 副作用。
 
 
 # 构建某语言的翻译函数：加载翻译目录，命中返回译文、未命中回退原文

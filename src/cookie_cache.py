@@ -416,7 +416,7 @@ async def singleflight(
     if waiter is not None:
         try:
             awaited = await asyncio.wait_for(waiter, timeout + _INFLIGHT_WAIT_MARGIN)
-            # 等待者拿副本：单飞结果在等待者之间共享，防一处修改污染其余调用方（L-02）。
+            # 同 fetch_cookies：等待者拿副本（L-02），防共享结果被一处修改污染。
             return dict(awaited) if isinstance(awaited, dict) else awaited
         except TimeoutError:
             logger.warning(

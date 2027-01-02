@@ -259,7 +259,7 @@ class TestRedirectHopRecheck:
         self, internal_target: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # 末位候选同样不得因「探针异常」被放行——这正是钩子必须接进 except 链的意义
-        # （见 tests/test_hop_guard_wiring_locks.py 的 AST 顺序锁）。
+        # （见本文件 TestHopGuardWiringLocks 的 AST 顺序锁）。
         seen = _install_mock_transport(monkeypatch, _redirect_handler(internal_target))
         assert ss._validate_stream_url(_M3U8_START, last_resort=True) is False
         assert seen == [_M3U8_START, internal_target]

@@ -374,7 +374,7 @@ def _windows_arch() -> str:
 # 同一构建名在两源下的候选直链，**列表顺序即优先级**：权威上游（BtbN GitHub）在前，镜像（fyhub）
 # 在后——镜像既能替换产物也就能替换它自己的任何元数据，权威性严格弱于上游，其价值只在「上游不可达」
 # 时体现，故只作兜底项（fyhub 被探成挑战页时会被自动跳过，不会误导用户以为「源可用」）。
-#   [历史注] 2026-09-23 SEV-2218 子项之前，用户点名的个人镜像排在前面。
+#   [历史注 2026-09-23 SEV-2218] 个人镜像曾排在前面。
 def _candidate_urls(arch: str) -> list[str]:
     base = f"ffmpeg-master-latest-{arch}-gpl.zip"
     return [
@@ -394,8 +394,7 @@ def _looks_like_html(response: requests.Response) -> bool:
         first = next(response.iter_content(512), b"")
     except Exception:
         # 读不到首字节即内容不可信，判 True（是 HTML/坏页）。
-        # [历史注] 旧实现此处返回 False（=「不是 HTML，放行」），把**读失败**当成「拿到的是文件」：
-        # 流一断就误报探针 ok，本可换源的候选被当成唯一可用源。
+        # [历史注] 旧实现把读失败当成非 HTML 放行，断流即误报探针 ok。
         return True
     text = first.lstrip()[:64].lower()
     return text.startswith(b"<!doctype") or text.startswith(b"<html")

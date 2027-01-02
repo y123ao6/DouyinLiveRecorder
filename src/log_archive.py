@@ -187,13 +187,9 @@ def _rebind_web_console(path: str) -> None:
         _web_console_rebind_pending = False
     except OSError as e:
         logger.warning(i18n.tr("重建 web_console.log 句柄失败: {type_name}: {e}", type_name=type(e).__name__, e=e))
-        # 这里绝不能只告警后 return。_archive_web_console 在改名前已经把指向该文件的原句柄
-        # flush+close 掉，而 sys.stdout/sys.stderr 仍指向那个**已关闭对象**，于是本进程剩余生命周期
-        # 的每一次 print() 都抛 ValueError: I/O operation on closed file（表现为「点一次停止录制之后
-        # 随机崩、Web 面板日志从此不再更新」）。回退到 os.devnull 保证标准流一定可写，控制台 sink
-        # 照常重建（写丢弃但不抛），同时置位 pending，由下一轮归档继续尝试把链路接回真实文件。
-        # [历史注] 上段「标准流仍指向已关闭对象」是旧顺序（先关句柄→改名→重建）下的事实；现在
-        # 改名前先用 _ConsoleBridge 接管了标准流，本回退兜的是「重开失败后标准流无处可去」这一半。
+        # 重开失败时标准流正由 _ConsoleBridge 接管，不能停在无目标状态；回退到 os.devnull
+        # 保证标准流一定可写，控制台 sink 照常重建（写丢弃但不抛），同时置位 pending，
+        # 由下一轮归档继续尝试把链路接回真实文件。
         _web_console_rebind_pending = True
         try:
             stream = open(os.devnull, "w", encoding="utf-8")

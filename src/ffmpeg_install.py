@@ -85,7 +85,7 @@ from src.utils import unzip_file
 #   （src/ffmpeg_linux_download.install_ffmpeg_linux_native）。三处都是「先注入再校验，校验失败也保留
 #   注入」——该取舍与合并前一致，本次刻意不改。让位判据本身不变：只在 darwin+arm64 生效，Linux 上
 #   should_prepend_bundled_ffmpeg_dir() 恒 True，故下一次启动会命中上一次直下的那份、不会每轮重下。
-#   [历史注] 上句原写「仅 Windows 分支可达」，Linux arm64 支持落地后已被证伪（Linux 直下同样就地前置 PATH）。
+#   [历史注] 「仅 Windows 分支可达」已随 Linux arm64 落地证伪。
 
 
 current_platform = platform.system()
@@ -93,7 +93,6 @@ execute_dir = script_path  # 冻结后指向 _internal/，与 __file__ 定位的
 # [历史注 M-47] 原有导入时快照 `current_env_path = os.environ.get("PATH")` 已连常量撤掉：快照会丢掉
 # main.py 侧 W6 注入，防重复嵌套须对**实时** PATH 去重（收敛于内联块的 prepend_to_path_env）。
 # 安装目标子目录：解压后可执行文件平铺位于 execute_dir/ffmpeg/ffmpeg.exe。
-# [历史注] 原注释称 execute_dir/ffmpeg/bin/，与 copytree 平铺解压的实际布局不符。
 # **消费方是 main.py**（模块级 `from src.ffmpeg_install import ... ffmpeg_path ...`）：本模块自己的
 # PATH 注入已改读「本次调用的 dest_dir 算出的目标目录」，不得再拿这个常量当注入对象（M-47 的成因）。
 ffmpeg_path = os.path.join(execute_dir, "ffmpeg")
@@ -1001,7 +1000,6 @@ def install_ffmpeg_linux() -> bool:
         # 移除 `yum -y update`：它是**全量系统升级**（一并升内核 / glibc / systemd，副作用远超「装一个
         # ffmpeg」、甚至要求重启），且 `yum install` 自身会刷新仓库元数据、无需前置 update；旧实现
         # update 失败即 return False，还会把「yum 源暂不可用」误判成 RHEL 系不可用、连 apt 回退都不给。
-        # [历史注] is_RHS 原本只在 FileNotFoundError 分支置 False，「yum 在位但装不上」曾直接落到「请手动安装」。
         result = subprocess.run(["yum", "install", "-y", "ffmpeg"], capture_output=True, timeout=300)
         if result.returncode == 0:
             logger.debug("ffmpeg installation was successful using yum. Restart for changes to take effect.")

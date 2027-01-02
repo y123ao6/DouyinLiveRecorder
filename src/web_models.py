@@ -56,7 +56,6 @@ def _as_str_list(value: Any, field: str) -> list[str]:
 def _require_dict(data: Any) -> dict[str, Any]:
     # 请求体必须是 JSON 对象；body 读取层（web_api._read_json_body）只保证是合法 JSON（非法/空体
     # 转 422），不保证顶层是 object，list/string/number 仍会到这里，故本层必须再判一次类型。
-    # [历史注] L-27（2026-10-02）：原注释误写 web_api._read_json，符号不存在，已更正。
     if not isinstance(data, dict):
         raise ValueError(i18n.tr("请求体必须是 JSON 对象"))
     return data

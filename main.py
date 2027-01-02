@@ -2691,7 +2691,7 @@ async def _resolve_b23_tv_room_segment(record_url: str, proxy_addr: str | None) 
         },
         redirect_url=True,
     )
-    # 联合返回类型需按运行时契约收窄：redirect_url=True 时成功回最终 URL、失败回空串。
+    # 同上方 redirect_url=True 契约：成功回最终 URL、失败回空串。
     if not isinstance(final_url, str) or not final_url:
         raise ValueError(i18n.tr("未获取到跳转地址"))
     room_id = _bilibili_room_id_from_landing(final_url)
@@ -4046,7 +4046,7 @@ def _build_ffmpeg_output_args(
 
 
 # 输出文件名差异的单一定义点：扩展名与分段时戳格式各一张查表，分支只负责查表。
-# [历史注] 这两项曾在 5 条保存类型分支里各写一份，`-segment_format` 两处互换的 P0 事故即源于此。
+# [历史注] 原散落 5 条分支，曾因 -segment_format 互换触发 P0。
 _EXTENSION_BY_SAVE_TYPE: dict[str, str] = {"FLV": "flv", "MKV": "mkv", "MP4": "mp4"}
 # 分段文件名时戳格式：FLV 沿用历史 %y%m%d_%H%M%S，其余 %Y-%m-%d_%H-%M-%S；
 # 非分段沿用外层 now，格式恒为 %y%m%d_%H%M%S。
@@ -5366,9 +5366,8 @@ from src import http_config as _http_config
 
 enable_https_recording = _read_https_recording_config(config)
 # 显式落严格校验基线：豁免名单随后经 _apply_ssl_platform_exempt 逐平台生效。
-# [历史注] 原实现开开关时在此调 _http_config.set_https_recording(True) 把 stream_ssl_verify
-# 全局置 False——为绕虎牙 CDN 证书问题会让抖音/B站/YouTube 的**全部**拉流都不校验证书
-# （可被中间人劫持），而真正带证书问题的只有豁免名单里的平台。
+# [历史注] 原在此全局关闭 stream_ssl_verify，为绕虎牙证书问题会让全部平台拉流失去校验；
+# 现仅豁免名单例外。
 _http_config.set_https_recording(False)
 # 旧全局开关仅作迁移提示（只读，不写回）：检测到旧键=是 时告知功能已并入新开关
 if config.has_option("录制设置", "是否禁用SSL证书验证(是/否)"):
@@ -5703,7 +5702,7 @@ def main(non_interactive: bool = False) -> None:
     # 序号源必须跨轮次存活：在 while 之外初始化后序号单调递增，_room_seq_in_use 记录「序号 → 使用者
     # 线程」，分配时跳过仍在存活的序号；线程退出时自行 pop（见 _room_thread_target 的 finally
     # 与 start 失败回滚分支）。
-    # [历史注] 两个容器曾在每轮 try 内重新初始化，首轮拉起的房间下一轮会被新的「序号1」覆盖撞键。
+    # [历史注] 原每轮重置容器会导致序号撞键。
     _count_source = 0
     _room_seq_in_use: dict[int, threading.Thread] = {}
 
@@ -6059,7 +6058,7 @@ def main(non_interactive: bool = False) -> None:
         # 资源约束会让「满过一次」之后永久不再拉起。故引入 disk_limited：进入限制时同步
         # 置位两者（房间线程据此停流），恢复时同步复位。
         # 只在状态跃迁时打日志（主循环每 3s 跑到这里）。
-        # [历史注] 恢复判定另由 `not _disk_measure_failed` 兜住：检测失败不再置 inf，只看余量会误判。
+        # 恢复判定另由 `not _disk_measure_failed` 兜住：检测失败不再置 inf，只看余量会误判。
         if disk_free_gb < disk_space_limit:
             if not disk_limited:
                 disk_limited = True

@@ -4,7 +4,6 @@
 # 「各处版本号字符串是否相等」，而是「动态化是否还在、有没有人重新写死」：
 #   - main.py         运行时经 importlib.metadata / 正则从 pyproject.toml 读
 #   - src/web_api.py  经 importlib.metadata 动态读取（_read_app_version）
-#                     [历史注] FastAPI 依赖移除后检查对象同步换成 importlib.metadata，fail-closed 语义保留
 #   - Dockerfile      经 APP_VERSION 构建参数注入；另校验「ARG APP_VERSION 声明行早于使用它的
 #                     指令行」（——顺序颠倒时标签被固化成空串，只看字面的检查查不出来）
 #   - i18n/zh_CN/LC_MESSAGES/zh_CN.po   不再携带版本号

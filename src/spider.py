@@ -4461,8 +4461,7 @@ async def get_popkontv_stream_url(
             )
         elif status_cd == "L0001":
             # 对同参数再请求一次（首请求偶发需二次确认才返回真实 HLS）。
-            # [历史注] 原处计算的 cast_start_date_code_int（原值减 1）从未传入重试，属死代码
-            # 已删；若减 1 才是正确值，则此处重试可能仍失败。
+            # [历史注] 原 cast_start_date_code_int（原值减 1）未传入重试，属死代码已删；若减 1 才是正确值，重试仍可能失败。
             json_str = await fetch_data(headers, current_partner_code)
             json_str = _get_str_response(json_str)
             json_data = _loads_dict(json_str)
